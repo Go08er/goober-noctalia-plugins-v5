@@ -30,6 +30,11 @@
         pluginRoot = ./.;
         noctaliaPackage = noctalia.packages.${system}.default;
       };
+      companionPreview = import ./tests/vm/companion-preview.nix {
+        inherit pkgs;
+        pluginRoot = ./.;
+        noctaliaPackage = noctalia.packages.${system}.default;
+      };
     in
     {
       checks.${system} = {
@@ -42,6 +47,10 @@
         vm-test-driver = hydraVmTest.driverInteractive;
         vm-test-theme = themeVmTest;
         vm-test-theme-driver = themeVmTest.driverInteractive;
+        # Screenshots of the Wall-in-One panel in every fixture state; a
+        # preview, not a gate, so it is a package rather than a check.
+        vm-preview-companion = companionPreview;
+        vm-preview-companion-driver = companionPreview.driverInteractive;
       };
     };
 }

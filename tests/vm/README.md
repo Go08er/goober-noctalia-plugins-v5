@@ -10,6 +10,7 @@ Run one automated suite from the repository root:
 ```bash
 nix build -L path:.#vm-test
 nix build -L path:.#vm-test-theme
+nix build -L path:.#vm-preview-companion
 ```
 
 Use the explicit `path:.` source while developing: Git-backed flake evaluation
@@ -20,6 +21,7 @@ inside the guest. Once every file is committed, `.#...` is equivalent.
 | --- | --- |
 | `vm-test` | Hydra rendering, actions, hot reload, settings, and native searchable glyph picker |
 | `vm-test-theme` | Live built-in scheme and dark/light transitions in both widgets and their already-open panels |
+| `vm-preview-companion` | Screenshots of the real Wall-in-One panel in ten fixture states, dark and light, against a fake app |
 
 Each suite also exposes an interactive driver by adding `-driver` to its
 package name. For example:
@@ -86,3 +88,36 @@ inside the disposable guest.
 All suites treat Luau runtime errors, undeclared settings, failed hot reloads,
 and missing glyph warnings as failures. Run the relevant target after any
 plugin or harness change; a prior result does not certify the current tree.
+
+## Wall-in-One companion preview
+
+`vm-preview-companion` is a preview, not a gate, so it is a package rather
+than a flake check. It renders the real `goober/wall-in-one:controls` panel
+for each fixture in `wall-in-one/tests/companion_fixtures.py`: two outputs,
+stale status, one wallpaper on both displays, separate displays in a mixed
+state, your pick, battery pause, a skipped wallpaper, a playback error,
+service down, and starting. The guest runs headless Sway with two outputs.
+The pictures are generated with ImageMagick at build time.
+
+The plugin's **Executable** setting points at a fake `wall-in-one` and its
+sibling `wall-in-one-service`. The fake answers `ctl status` from the current
+fixture and logs every other invocation. Because of the override, the plugin
+never takes its systemd branch. The shell's PATH also starts with a
+`systemctl` tripwire that logs any call. The test asserts three things:
+
+- the shell resolves `systemctl` to the tripwire;
+- nothing started the runtime before Start was pressed;
+- Start ran the fake `--service-startup-prepare`, `--check-config` and
+  `--wait-for-config`, and the tripwire saw no Wall-in-One call.
+
+The IPC `launch` event goes through the same service path as the panel's
+Start button. The mock-host matrix checks that the button sends that event.
+Everything runs inside the QEMU guest; the host's user manager, session bus,
+Noctalia configuration and Wall-in-One profile are never reachable.
+
+The output holds `NN-<fixture>-<dark|light>.png`, cropped to the panel. It
+also holds the uncropped screenshots in `full/`, the fake's `calls.log`, the
+tripwire log, `preview.json` and the session log. The pinned host's
+`plugins lint` must accept the plugin, and the session log must be free of
+Luau errors, unknown UI props and missing glyphs.
+
