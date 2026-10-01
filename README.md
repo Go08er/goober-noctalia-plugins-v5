@@ -5,7 +5,7 @@ runtime. Noctalia can import it directly from
 <https://github.com/Go08er/goober-noctalia-plugins-v5>. This tree is
 intentionally separate from the Quickshell-based v4.7 repository.
 
-This repository pins stable Noctalia tag `v5.1.0` for integration tests.
+This repository pins stable Noctalia tag `v5.2.0` for integration tests.
 These plugin builds remain a beta test source rather than a
 stable feed. It is not included in Noctalia's built-in official or community
 catalogs; add it as a custom Git source using one of the methods below.
@@ -139,7 +139,7 @@ noctalia msg plugins update goober-v5
 
 Keep `plugins.auto_update = "none"` while testing a known checkout. After you
 choose to track the repository tip, setting it to `"all"` lets Noctalia refresh
-enabled Git sources automatically. These values match the tested Noctalia 5.1
+enabled Git sources automatically. These values match the tested Noctalia 5.2
 host; older betas used `false` and `true`, respectively. To uninstall the plugin
 and remove this custom source:
 
@@ -241,7 +241,7 @@ Run the native v5 integration test in a disposable NixOS VM with:
 nix build -L path:.#vm-test
 ```
 
-The VM tests pin stable Noctalia tag `v5.1.0`. They use in-guest sources,
+The VM tests pin stable Noctalia tag `v5.2.0`. They use in-guest sources,
 headless Sway, software rendering, and
 deterministic command fixtures without touching the host Noctalia session or
 configuration. The original `vm-test` retains Hydra's render and glyph-picker
