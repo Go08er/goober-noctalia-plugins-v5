@@ -23,12 +23,7 @@ local LINKS = {
     { key = "panel.links.displays", page = "displays" },
 }
 
-local ROUTE_KEYS = {
-    manual = "reason.manual",
-    schedule = "reason.schedule",
-    assignment = "reason.assignment",
-    default = "reason.default",
-}
+local wording = require("./lib/wording.luau")
 
 local state = nil
 local menu = nil
@@ -118,20 +113,7 @@ local function openApp(preferred, fallback)
     panel.close()
 end
 
--- "Frog day · from schedule until 18:00", "Frog night · your pick".
-local function reasonText(display)
-    local key = ROUTE_KEYS[display.route or ""]
-    local reason = if key ~= nil then noctalia.tr(key) else ""
-    local untilTime = tostring(display.untilTime or "")
-    if reason ~= "" and display.route ~= "manual" and untilTime ~= "" then
-        reason = noctalia.tr("reason.until", { reason = reason, time = untilTime })
-    end
-    local playlist = tostring(display.playlist or "")
-    if playlist ~= "" and reason ~= "" then
-        return noctalia.tr("reason.line", { playlist = playlist, reason = reason })
-    end
-    return if playlist ~= "" then playlist else reason
-end
+local reasonText = wording.reasonText
 
 local function commonPlayback()
     local shared = nil

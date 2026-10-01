@@ -6,12 +6,7 @@ local STATE_KEY = "wall_in_one_state"
 local MENU_KEY = "wall_in_one_menu"
 local MAX_TEXT = 22
 
-local ROUTE_KEYS = {
-    manual = "reason.manual",
-    schedule = "reason.schedule",
-    assignment = "reason.assignment",
-    default = "reason.default",
-}
+local wording = require("./lib/wording.luau")
 
 local state = nil
 local menu = nil
@@ -57,20 +52,7 @@ local function presentation()
     return glyphCfg("glyph", "library-photo"), widgetCfg("color")
 end
 
--- Same wording as the panel: "Frog day · from schedule until 18:00".
-local function reasonText(display)
-    local key = ROUTE_KEYS[display.route or ""]
-    local reason = if key ~= nil then noctalia.tr(key) else ""
-    local untilTime = tostring(display.untilTime or "")
-    if reason ~= "" and display.route ~= "manual" and untilTime ~= "" then
-        reason = noctalia.tr("reason.until", { reason = reason, time = untilTime })
-    end
-    local playlist = tostring(display.playlist or "")
-    if playlist ~= "" and reason ~= "" then
-        return noctalia.tr("reason.line", { playlist = playlist, reason = reason })
-    end
-    return if playlist ~= "" then playlist else reason
-end
+local reasonText = wording.reasonText
 
 local function displays()
     return if type(menu) == "table" and type(menu.displays) == "table" then menu.displays else {}

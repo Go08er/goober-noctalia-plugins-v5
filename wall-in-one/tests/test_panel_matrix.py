@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 import companion_fixtures
+from luau_modules import module_shim
 
 ROOT = Path(__file__).resolve().parents[1]
 MEDIA = "/fixture-media"
@@ -620,6 +621,8 @@ class PanelFixtureMatrix(unittest.TestCase):
         source = (
             self.prelude
             + textwrap.dedent(SERVICE_HOST)
+            + module_shim()
+            + "\n"
             + read("service.luau")
             + "\nlocal BEFORE_STATUS = "
             + to_luau(before)
@@ -647,6 +650,8 @@ class PanelFixtureMatrix(unittest.TestCase):
             self.prelude
             + f"local STATE = {state}\nlocal MENU = {menu}\nlocal EXISTING = {to_luau(EXISTING)}\n"
             + textwrap.dedent(PANEL_HOST)
+            + module_shim()
+            + "\n"
             + read(entry)
             + "\n"
             + textwrap.dedent(opener)

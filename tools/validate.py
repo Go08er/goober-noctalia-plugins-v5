@@ -139,6 +139,8 @@ CONFIG_CALL = re.compile(
 )
 OBSOLETE_CONFIG_ACCESSOR = re.compile(r"\b(?:barWidget|desktopWidget|panel|launcher)\s*\.\s*getConfig\b")
 OPEN_SETTINGS_CALL = re.compile(r"\bnoctalia\s*\.\s*openSettings\s*\(")
+REQUIRE_CALL = re.compile(r"\brequire\s*\(\s*([\"'])([^\"']*)\1\s*\)")
+MODULE_REQUIRE_PLUGIN_API = 22
 WIDGET_GESTURES = {
     "left",
     "right",
@@ -370,6 +372,7 @@ class Validator:
         self.require_shellcheck = require_shellcheck
         self.errors: list[str] = []
         self.warnings: list[str] = []
+        self.checked_modules: set[Path] = set()
 
     def error(self, path: Path, message: str) -> None:
         self.errors.append(f"{path.relative_to(ROOT)}: {message}")
@@ -626,7 +629,57 @@ class Validator:
             self.error(resolved, "Luau entry must start with --!nonstrict")
         return resolved
 
+    def required_modules(self, entry_path: Path, plugin_dir: Path, plugin_api: Any) -> list[Path]:
+        """Follow `require("./x.luau")` like the host: relative, inside the plugin, .luau."""
+
+        found: list[Path] = []
+        pending = [entry_path]
+        seen = {entry_path.resolve()}
+        while pending:
+            current = pending.pop()
+            for _quote, request in REQUIRE_CALL.findall(current.read_text(errors="replace")):
+                if type(plugin_api) is not int or plugin_api < MODULE_REQUIRE_PLUGIN_API:
+                    self.error(current, f"require needs plugin_api >= {MODULE_REQUIRE_PLUGIN_API}")
+                relative = Path(request)
+                if relative.is_absolute() or not request.endswith(".luau"):
+                    self.error(current, f"require path must be relative and end in .luau: {request!r}")
+                    continue
+                resolved = (current.parent / relative).resolve()
+                try:
+                    resolved.relative_to(plugin_dir.resolve())
+                except ValueError:
+                    self.error(current, f"require leaves the plugin directory: {request!r}")
+                    continue
+                if not resolved.is_file():
+                    self.error(current, f"required module does not exist: {request!r}")
+                    continue
+                if resolved in seen:
+                    continue
+                seen.add(resolved)
+                if resolved.read_text(errors="replace").splitlines()[:1] != ["--!nonstrict"]:
+                    self.error(resolved, "Luau module must start with --!nonstrict")
+                found.append(resolved)
+                pending.append(resolved)
+        return found
+
     def validate_runtime_references(
+        self,
+        entry_path: Path,
+        translations: dict[str, str],
+        allowed_settings: set[str],
+        plugin_api: Any,
+    ) -> None:
+        plugin_dir = entry_path.parent
+        while not (plugin_dir / "plugin.toml").is_file() and plugin_dir != ROOT:
+            plugin_dir = plugin_dir.parent
+        for module in self.required_modules(entry_path, plugin_dir, plugin_api):
+            # A module shared by several entries is reported once.
+            if module not in self.checked_modules:
+                self.checked_modules.add(module)
+                self.validate_source_references(module, translations, allowed_settings, plugin_api)
+        self.validate_source_references(entry_path, translations, allowed_settings, plugin_api)
+
+    def validate_source_references(
         self,
         entry_path: Path,
         translations: dict[str, str],

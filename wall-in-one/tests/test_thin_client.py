@@ -15,6 +15,8 @@ from typing import Any
 
 import tomllib
 
+from luau_modules import module_paths, module_shim
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -122,10 +124,14 @@ class ThinClientContract(unittest.TestCase):
                 r'(?:label_key|description_key)\s*=\s*"([^"]+)"', manifest_source
             )
         )
-        for entry_name in declared:
+        sources_by_name = {name: read(name) for name in declared}
+        sources_by_name.update(
+            {f"lib/{path.name}": path.read_text(encoding="utf-8") for path in module_paths()}
+        )
+        for entry_name, entry_source in sources_by_name.items():
             referenced.update(
                 re.findall(
-                    r'noctalia\.(?:tr|trp)\(\s*["\']([^"\']+)["\']', read(entry_name)
+                    r'noctalia\.(?:tr|trp)\(\s*["\']([^"\']+)["\']', entry_source
                 )
             )
         # These keys are selected dynamically, so a literal tr() scan cannot
@@ -156,7 +162,7 @@ class ThinClientContract(unittest.TestCase):
             "state.unit_query_timed_out",
             "state.unit_start_timed_out",
         }
-        sources = "\n".join(read(entry_name) for entry_name in declared)
+        sources = "\n".join(sources_by_name.values())
         for key in dynamic:
             self.assertIn(f'"{key}"', sources, f"stale dynamic translation key: {key}")
         referenced.update(dynamic)
@@ -359,7 +365,7 @@ class ThinClientContract(unittest.TestCase):
         compiler = discover_tool("luau-compile")
         if compiler is None:
             self.skipTest("luau-compile is not discoverable")
-        for entry in sorted(ROOT.glob("*.luau")):
+        for entry in sorted(ROOT.glob("*.luau")) + module_paths():
             completed = subprocess.run(
                 [str(compiler), "--null", str(entry)],
                 cwd=ROOT,
@@ -695,6 +701,8 @@ class ThinClientContract(unittest.TestCase):
             harness.write_text(
                 textwrap.dedent(prefix)
                 + "\n"
+                + module_shim()
+                + "\n"
                 + read("service.luau")
                 + "\n"
                 + textwrap.dedent(checks),
@@ -724,7 +732,7 @@ class ThinClientContract(unittest.TestCase):
         """
         with tempfile.TemporaryDirectory(prefix="wio-behavior-") as temporary:
             script = Path(temporary) / "case.luau"
-            script.write_text(textwrap.dedent(self.service_prefix()) + read("service.luau")
+            script.write_text(textwrap.dedent(self.service_prefix()) + module_shim() + "\n" + read("service.luau")
                 + textwrap.dedent(complete) + textwrap.dedent(checks))
             result = subprocess.run([str(runtime), str(script)], capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -1144,7 +1152,9 @@ class ThinClientContract(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="wall-in-one-render-") as temporary:
             for entry, checks in (("panel.luau", panel_checks), ("widget.luau", widget_checks)):
                 harness = Path(temporary) / entry
-                harness.write_text(textwrap.dedent(prefix) + read(entry) + textwrap.dedent(checks))
+                harness.write_text(
+                    textwrap.dedent(prefix) + module_shim() + "\n" + read(entry) + textwrap.dedent(checks)
+                )
                 result = subprocess.run([str(runtime), str(harness)], capture_output=True, text=True, timeout=15)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
