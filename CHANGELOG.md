@@ -2,6 +2,47 @@
 
 All notable staging changes will be recorded here.
 
+## Unreleased — Wall-in-One companion 0.2.0
+
+### Wall-in-One companion 0.2.0
+
+- Rework the controls panel as the app's player bar, unfolded, now 380×600.
+  Each display has a card with its picture, the wallpaper's name and why it
+  is playing ("Frog day · from schedule", "your pick"). **Resume schedule**
+  appears on any card that is your pick. In mirrored mode one card stands for
+  all displays.
+- Report separately run displays honestly. A mixed pair reads "Different on
+  each display" instead of "following schedule". Play and pause are explicit,
+  so a half-paused pair is never flipped.
+- Add an All displays / one-display scope. One-display actions use
+  `wall-in-one ctl on <connector> <verb>`, restricted to the app's own
+  allow-list. A command replayed after startup keeps its display.
+- The transport is now icons: shuffle, previous, play/pause, next and change
+  wallpaper automatically. Random and Stop sit under ⋯. Playlists are a list
+  with covers when the app sends them, and are chosen by id.
+- Show one banner per condition, each with one action: stopped (Start),
+  failed start (Try again), playback error (Open app), stale status
+  (Refresh), battery (Battery settings) and skipped wallpapers (Review).
+  Footer links open the app's Library, Playlists, Schedule and Displays pages.
+- Remove the rotation-mode rows, the stop hint, the permanent Refresh button,
+  Plugin settings and the read-only display-assignment text. The panel shows
+  no palette or colors.
+- The bar's text is now the wallpaper on screen, as its setting has always
+  said, not the playlist. Its tooltip uses the panel's wording.
+- Opening the panel no longer starts a stopped service; **Start** does. The
+  service is still started when the plugin loads.
+- Publish the display mode, the display that drives the desktop colors (to
+  order cards; no color data) and the skipped-wallpaper count.
+- Read the optional Release 2 status fields listed in the README when an app
+  sends them. Without them, the panel falls back to the still's file name, the
+  still itself, no end time and today's `ctl open` pages.
+- Stay at plugin API 17. Nothing new needs a newer host, so `catalog.toml`
+  needs no `[[plugin.release]]` row for older hosts.
+- Add ten shared runtime-status fixtures. A mock-host matrix runs them
+  through the real service, panel and widget. A VM preview,
+  `vm-preview-companion`, renders each in dark and light against a fake app
+  and proves the Start path never reaches `systemctl`.
+
 ## 2026-09-23 — HUE 0.4.1 and Wall-in-One companion 0.1.3
 
 ### Hydra Update Examiner 0.4.1

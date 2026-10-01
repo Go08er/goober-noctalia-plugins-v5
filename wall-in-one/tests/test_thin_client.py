@@ -75,7 +75,7 @@ class ThinClientContract(unittest.TestCase):
         manifest = tomllib.loads(manifest_source)
         self.assertEqual(manifest["id"], "goober/wall-in-one")
         self.assertEqual(manifest["name"], "Wall-in-One")
-        self.assertEqual(manifest["version"], "0.1.3")
+        self.assertEqual(manifest["version"], "0.2.0")
         # Nothing the rework uses needs a newer host: images, button
         # `selected`/`tooltip`/`controlSize` and closures predate API 17.
         self.assertEqual(manifest["plugin_api"], 17)
