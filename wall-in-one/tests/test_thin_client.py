@@ -1358,6 +1358,7 @@ class ThinClientContract(unittest.TestCase):
             assert(hasText(tree, "choose a library root"), "panel hid the actionable control failure")
             -- One card carries it, with its one action; no separate banner.
             assert(hasText(tree, "panel.life.error") and hasText(tree, "panel.open_app"))
+            assert(not hasText(tree, "panel.transport.pause") and not hasText(tree, "panel.playlists.unavailable"))
             local current = {
                 running = true, playlist = "Day", playbackState = "paused", source = "manual",
                 animationsInhibited = true, animationInhibitionReason = "battery",

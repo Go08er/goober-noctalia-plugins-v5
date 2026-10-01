@@ -231,11 +231,12 @@ The panel is the app's player bar, unfolded, and uses the same words:
   page with `wall-in-one ctl open`.
 
 Opening the panel only refreshes the status. The companion starts the service
-when it loads and keeps it up. While it isn't running, the header's status
-line (such as "Restarting in 15 s…" or "Updating…") and one status card say
-what is happening; there is never a Start button. When only the app can fix
-the problem, such as a configuration the service rejects or a status it can't
-read, the card has **Open Wall-in-One**. See
+when it loads and keeps it up. While it isn't running, the panel shows only
+the header's status line (such as "Restarting in 15 s…" or "Updating…"), one
+status card and the footer links. The transport and the playlists are hidden
+because nothing in them can work, and there is never a Start button. When only
+the app can fix the problem, such as a configuration the service rejects or a
+status it can't read, the card has **Open Wall-in-One**. See
 [Keeping the service up](#keeping-the-service-up).
 
 When the app's **Stop animations on battery** option is enabled, a banner says

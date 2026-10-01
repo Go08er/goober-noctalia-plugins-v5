@@ -1014,7 +1014,18 @@ function render()
     for _, node in ipairs(cards()) do
         table.insert(body, node)
     end
-    if running() and perDisplay() then
+    if not running() then
+        -- Nothing in the transport or the playlists can work: the panel is
+        -- the header's status line, the status card and the footer links.
+        panel.render(ui.column({ flexGrow = 1, gap = 0 }, {
+            header(),
+            ui.scroll({ key = "body", flexGrow = 1, gap = 8, paddingH = 10, paddingV = 4 }, body),
+            ui.separator({ key = "rule" }),
+            footer(),
+        }))
+        return
+    end
+    if perDisplay() then
         table.insert(body, scopeRow())
     end
     table.insert(body, transportRow())

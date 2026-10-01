@@ -340,11 +340,15 @@ local function item(request, label)
     end
     return nil
 end
--- A stopped service: one status card is the condition's one banner.
+-- A stopped service: the header's status line, one status card and the
+-- footer links, with nothing that cannot work.
 local function onlyStatusCard(kind)
     local body = keyed("body")
+    assert(#body.children == 1, "a stopped panel shows " .. #body.children .. " things, not one card")
     assert(body.children[1].props.key == "message-" .. kind, tostring(body.children[1].props.key))
-    assert(#all(function(n) return type(n.props.key) == "string" and string.sub(n.props.key, 1, 8) == "message-" end) == 1)
+    for _, key in ipairs({ "transport", "scope", "playlists-title", "playlists-empty" }) do
+        assert(#all(function(n) return n.props.key == key end) == 0, key .. " shown while stopped")
+    end
     assert(#all(function(n) return type(n.props.key) == "string" and string.sub(n.props.key, 1, 7) == "banner-" end) == 0)
     assert(keyed("footer") ~= nil)
 end
