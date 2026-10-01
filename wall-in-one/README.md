@@ -217,6 +217,11 @@ The panel is the app's player bar, unfolded, and uses the same words:
   Use the app's rotation settings (`cycle default` and `shuffle default`).
 - **Playlists.** Choosing one sends `playlist-use <id>` for the chosen scope.
   Playlists on screen are highlighted, with the displays they are on.
+  Right-click one to play it on one display only, or open it in the app.
+- **Right-click a display's name** on its card for that display's own
+  actions: pause or resume, next, previous, random, **Resume schedule**, and
+  open it in the app. Hovering a card, the header or a banner shows what a
+  line can't hold, such as each display's reason when they differ.
 - **Banners.** There is one per condition, each with one action:
   - a configuration the service can't start with, or an unreadable status:
     **Open Wall-in-One**;
@@ -309,10 +314,13 @@ today's behavior.
 whenever automatic changes are off, with or without `next_change_in_s`.
 
 The panel only sends these `open_pages` entries. Each has a fallback every
-app accepts:
+app accepts. An entry ending in `:` advertises a family of pages, so
+`playlist:` covers `playlist:frog-day`:
 
 | Page | Opened by | Fallback |
 |---|---|---|
 | `library:problems` | **Review** on the skipped-wallpapers banner | `browse` |
 | `settings:battery` | **Battery settings** | `settings` |
 | `settings:log` | **Open app** on an error banner | the main window |
+| `playlist:<id>` (advertised as `playlist:`) | **Open in Wall-in-One** on a playlist's right-click menu | `playlists` |
+| `displays:<connector>` (advertised as `displays:`) | **Open in Wall-in-One** on a display's right-click menu | `displays` |

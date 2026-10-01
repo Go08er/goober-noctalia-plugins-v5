@@ -1328,11 +1328,17 @@ class ThinClientContract(unittest.TestCase):
                 },
                 setUpdateInterval = function(_value) end,
                 fileExists = function(_path) return false end,
+                outputs = function() return {} end,
             }
             local ui = setmetatable({}, { __index = function(_table, _key)
                 return function(properties, children) return { props = properties, children = children } end
             end })
-            local panel = { render = function(value) tree = value end, close = function() end }
+            local panel = {
+                render = function(value) tree = value end,
+                close = function() end,
+                setWantsSecondTicks = function() end,
+                openContextMenu = function() return true end,
+            }
             local barWidget = setmetatable({
                 setTooltip = function(value) tooltipText = value end,
             }, { __index = function() return function() end end })

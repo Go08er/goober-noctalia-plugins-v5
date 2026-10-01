@@ -31,6 +31,8 @@ local commandSequence = 0
 -- "all", or the connector the transport and playlist rows act on.
 local scope = "all"
 local moreOpen = false
+-- Right-click menus, defined with the actions they run (API 28).
+local openDisplayMenu, openPlaylistMenu
 
 local function field(name)
     return if type(state) == "table" then state[name] else nil
@@ -94,11 +96,17 @@ local function act(verb, argument)
     send(verb, argument, if display ~= nil then display.connector else nil)
 end
 
+-- An app advertises a page exactly ("library:problems"), or a family of
+-- pages by a prefix ending in ":" ("playlist:" covers "playlist:frog-day").
 local function advertised(page)
     local pages = field("openPages")
     if type(pages) == "table" then
         for _, candidate in ipairs(pages) do
             if candidate == page then
+                return true
+            end
+            if type(candidate) == "string" and string.sub(candidate, -1) == ":"
+                and string.sub(page, 1, #candidate) == candidate and #page > #candidate then
                 return true
             end
         end
@@ -125,6 +133,29 @@ local function commonPlayback()
         end
     end
     return shared or "playing"
+end
+
+-- "eDP-1 · BOE 0x0BCA" from the compositor's own output description.
+local function displayTitle(connector)
+    for _, output in ipairs(noctalia.outputs() or {}) do
+        if output.name == connector and tostring(output.description or "") ~= "" then
+            return noctalia.tr("panel.tip.display", { display = connector, model = output.description })
+        end
+    end
+    return connector
+end
+
+-- One line per display: "eDP-2: Rainy window · Frog night · your pick".
+local function displayLines()
+    local lines = {}
+    for _, display in ipairs(displays()) do
+        table.insert(lines, noctalia.tr("panel.tip.display_line", {
+            display = tostring(display.connector or ""),
+            name = tostring(display.name or ""),
+            reason = reasonText(display),
+        }))
+    end
+    return table.concat(lines, "\n")
 end
 
 -- What the panel says while the runtime is not answering. The service keeps
@@ -318,7 +349,25 @@ local function displayCard(display, label)
         ui.label({ key = "name", text = name, fontSize = 13, fontWeight = "bold", maxLines = 1, flexGrow = 1 }),
     }
     if label ~= "" then
-        table.insert(title, ui.label({ key = "label", text = label, fontSize = 11, color = "on_surface_variant" }))
+        -- The display's name doubles as its handle: choose it for the
+        -- controls, or right-click it for this display's own actions.
+        table.insert(title, ui.button({
+            key = "display",
+            text = label,
+            variant = "ghost",
+            controlSize = "sm",
+            fontSize = 11,
+            tooltip = noctalia.tr("panel.tip.display_menu"),
+            onClick = function()
+                if perDisplay() then
+                    scope = if scope == connector then "all" else connector
+                    render()
+                end
+            end,
+            onRightClick = function()
+                openDisplayMenu(display, label)
+            end,
+        }))
     end
     local glyph, line, lineColor = playbackLine(display)
     local text = {
@@ -351,6 +400,10 @@ local function displayCard(display, label)
             }),
         }))
     end
+    local tip = { name, reasonText(display) }
+    if connector ~= "" then
+        table.insert(tip, displayTitle(connector))
+    end
     return ui.row({
         key = "card-" .. connector,
         gap = 8,
@@ -361,6 +414,7 @@ local function displayCard(display, label)
         border = "primary",
         borderWidth = if selected then 1 else 0,
         opacity = if stale() then 0.55 else 1,
+        tooltip = table.concat(tip, "\n"),
         -- Choosing a card points the transport at that display.
         onClick = if perDisplay()
             then function()
@@ -376,7 +430,18 @@ end
 
 -- A placeholder card while the service starts.
 local function messageCard(key, glyph, title, subtitle)
-    return ui.row({ key = "message-" .. key, gap = 8, align = "center", padding = 6, radius = 10, fill = CARD_FILL }, {
+    -- The detail behind a state (a start error, the lock being waited on)
+    -- is there on hover rather than in the card.
+    local detail = tostring(field("lifecycleDetail") or "")
+    return ui.row({
+        key = "message-" .. key,
+        gap = 8,
+        align = "center",
+        padding = 6,
+        radius = 10,
+        fill = CARD_FILL,
+        tooltip = if detail ~= "" then detail else nil,
+    }, {
         picture("picture", "", THUMB_WIDTH, THUMB_HEIGHT, glyph),
         ui.column({ key = "text", gap = 2, flexGrow = 1 }, {
             ui.label({ key = "title", text = title, fontSize = 13, fontWeight = "bold", maxLines = 2 }),
@@ -420,6 +485,8 @@ local function banner(spec)
         paddingV = 6,
         radius = 8,
         fill = BANNER_FILL,
+        -- The message is cut at three lines; the whole of it is on hover.
+        tooltip = spec.message,
     }, {
         ui.glyph({ key = "glyph", name = spec.glyph, size = 16, color = spec.tone or "on_surface_variant" }),
         ui.label({ key = "message", text = spec.message, fontSize = 12, maxLines = 3, flexGrow = 1 }),
@@ -720,6 +787,9 @@ local function playlistRows()
                 onClick = function()
                     act("playlist-use", id)
                 end,
+                onRightClick = function()
+                    openPlaylistMenu(playlist)
+                end,
             }),
         }
         if separate and #onScreen > 0 then
@@ -739,6 +809,7 @@ local function playlistRows()
         }))
         -- A playlist on screen gets a quiet tint, like a selected list row;
         -- the fill is always set so a reused row never keeps an old tint.
+        local count = noctalia.tr("panel.tip.wallpapers", { count = tonumber(playlist.entries) or 0 })
         table.insert(rows, ui.row({
             key = "playlist-" .. id,
             gap = 8,
@@ -746,9 +817,85 @@ local function playlistRows()
             paddingH = 4,
             radius = 8,
             fill = if #onScreen > 0 then "primary/0.12" else "surface_variant/0",
+            tooltip = if #onScreen > 0
+                then noctalia.tr("panel.tip.on_screen", { count = count, displays = table.concat(onScreen, ", ") })
+                else count,
         }, children))
     end
     return rows
+end
+
+local function menuItem(id, label, enabled)
+    return { id = id, label = label, enabled = enabled ~= false }
+end
+
+openPlaylistMenu = function(playlist)
+    local id = tostring(playlist.id or "")
+    local live = running()
+    local items = { { kind = "header", label = tostring(playlist.name or "") } }
+    if perDisplay() then
+        table.insert(items, menuItem("play|", noctalia.tr("panel.menu.play_all"), live))
+        for _, display in ipairs(displays()) do
+            local connector = tostring(display.connector or "")
+            table.insert(items, menuItem("play|" .. connector,
+                noctalia.tr("panel.menu.play_only", { display = connector }), live))
+        end
+    else
+        table.insert(items, menuItem("play|", noctalia.tr("panel.menu.play_now"), live))
+    end
+    table.insert(items, { kind = "separator" })
+    table.insert(items, menuItem("open|", noctalia.tr("panel.menu.open")))
+    panel.openContextMenu({ items = items, onActivate = "onContextMenu", context = "playlist|" .. id })
+end
+
+openDisplayMenu = function(display, label)
+    local connector = tostring(display.connector or "")
+    local live = running()
+    local items = {
+        { kind = "header", label = if connector ~= "" and perDisplay() then displayTitle(connector) else label },
+        if display.playbackState == "playing"
+            then menuItem("pause", noctalia.tr("panel.transport.pause"), live)
+            else menuItem("play", noctalia.tr("panel.transport.resume"), live),
+        menuItem("next", noctalia.tr("panel.transport.next"), live),
+        menuItem("previous", noctalia.tr("panel.transport.previous"), live),
+        menuItem("random", noctalia.tr("panel.more.random"), live),
+    }
+    if display.manual == true then
+        table.insert(items, menuItem("schedule-follow", noctalia.tr("panel.resume"), live))
+    end
+    table.insert(items, { kind = "separator" })
+    table.insert(items, menuItem("open", noctalia.tr("panel.menu.open")))
+    panel.openContextMenu({ items = items, onActivate = "onContextMenu", context = "display|" .. connector })
+end
+
+-- One handler for both menus: context is "playlist|<id>" or
+-- "display|<connector>".
+function onContextMenu(actionId, context)
+    local kind, value = string.match(tostring(context or ""), "^(%a+)|(.*)$")
+    local action = tostring(actionId or "")
+    if kind == "playlist" then
+        local verb, connector = string.match(action, "^(%a+)|(.*)$")
+        if verb == "play" then
+            -- Only a display that is still connected and separately run.
+            local target = nil
+            for _, display in ipairs(displays()) do
+                if perDisplay() and display.connector == connector and connector ~= "" then
+                    target = connector
+                end
+            end
+            send("playlist-use", value, target)
+        elseif verb == "open" then
+            openApp("playlist:" .. value, "playlists")
+        end
+    elseif kind == "display" then
+        local target = if perDisplay() and value ~= "" then value else nil
+        if action == "open" then
+            openApp("displays:" .. value, "displays")
+        elseif action == "play" or action == "pause" or action == "next" or action == "previous"
+            or action == "random" or action == "schedule-follow" then
+            send(action, nil, target)
+        end
+    end
 end
 
 local function header()
@@ -760,7 +907,13 @@ local function header()
             size = 20,
             color = if live then "primary" else "on_surface_variant",
         }),
-        ui.column({ key = "titles", gap = 1, flexGrow = 1 }, {
+        ui.column({
+            key = "titles",
+            gap = 1,
+            flexGrow = 1,
+            -- "Different on each display" spelled out, one line per display.
+            tooltip = if running() and #displays() > 1 then displayLines() else nil,
+        }, {
             ui.label({ key = "title", text = noctalia.tr("panel.title"), fontSize = 14, fontWeight = "bold" }),
             ui.label({ key = "summary", text = summary(), fontSize = 11, color = "on_surface_variant", maxLines = 1 }),
         }),

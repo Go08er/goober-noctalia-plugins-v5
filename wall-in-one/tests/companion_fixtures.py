@@ -214,7 +214,11 @@ def _two_outputs() -> dict[str, Any]:
         next_change_in_s=1500,
     )
     right["until"] = "18:00"
-    snapshot = status("independent", [left, right], open_pages=["library:problems", "settings:battery", "settings:log"])
+    snapshot = status(
+        "independent",
+        [left, right],
+        open_pages=["library:problems", "settings:battery", "settings:log", "playlist:", "displays:"],
+    )
     covers = {
         "frog-day": ["lily-pond.png", "rainy-window.png"],
         "frog-night": ["rainy-window.png"],

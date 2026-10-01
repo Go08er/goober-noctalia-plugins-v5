@@ -249,6 +249,7 @@ local existing = {}
 for _, path in ipairs(EXISTING) do existing[path] = true end
 local os = { time = function() return MENU.observedAt or 0 end }
 local ticks = {}
+local menus = {}
 local noctalia = {
     tr = translate,
     getConfig = function(key)
@@ -258,6 +259,7 @@ local noctalia = {
         return nil
     end,
     fileExists = function(path) return existing[path] == true end,
+    outputs = function() return { { name = "eDP-1", description = "BOE 0x0BCA" }, { name = "eDP-2", description = "" } } end,
     setUpdateInterval = function(_value) end,
     state = {
         get = function(key) return states[key] end,
@@ -276,6 +278,7 @@ local panel = {
     render = function(value) tree = value end,
     close = function() closed += 1 end,
     setWantsSecondTicks = function(wanted) table.insert(ticks, wanted) end,
+    openContextMenu = function(request) table.insert(menus, request) return true end,
 }
 local barText, barTooltip = "", ""
 local barWidget = setmetatable({
@@ -322,6 +325,26 @@ local function click(node)
 end
 local function last()
     return commands[#commands]
+end
+-- Right-clicks a button and returns the menu it opened.
+local function rightClick(node)
+    assert(type(node.props.onRightClick) == "function", "no right-click menu")
+    node.props.onRightClick()
+    local request = menus[#menus]
+    assert(request.onActivate == "onContextMenu")
+    return request
+end
+local function item(request, label)
+    for _, entry in ipairs(request.items) do
+        if entry.label == label then return entry end
+    end
+    return nil
+end
+local function choose(request, label)
+    local entry = item(request, label)
+    assert(entry ~= nil and entry.id ~= nil, "no menu item " .. label)
+    assert(entry.enabled ~= false, "menu item disabled: " .. label)
+    onContextMenu(entry.id, request.context)
 end
 local function sent(verb, argument, connector)
     local command = last()
@@ -375,7 +398,7 @@ SERVICE_CHECKS: dict[str, str] = {
         local state, menu = states[STATE_KEY], states[MENU_KEY]
         assert(state.displayMode == "independent" and state.colorsDisplay == "eDP-1")
         assert(state.skippedCount == 0 and state.showing == "Lily pond and Rainy window")
-        assert(#state.openPages == 3 and state.openPages[1] == "library:problems")
+        assert(#state.openPages == 5 and state.openPages[1] == "library:problems")
         local left = menu.displays[1]
         assert(left.connector == "eDP-1" and left.name == "Lily pond")
         assert(left.image == "/fixture-media/thumbs/lily-pond.png", "thumbnail must win over the still")
@@ -468,11 +491,11 @@ PANEL_CHECKS: dict[str, str] = {
         assert(keyed("playlist-frog-day").props.fill == "primary/0.12", "the playlist on screen is tinted")
         assert(keyed("playlist-mc-day").props.fill == "surface_variant/0", "the tint is always set, then cleared")
         -- Scope: all displays by default, then one display via ctl on.
-        assert(button("All displays").props.selected == true)
+        assert(keyed("scope-all").props.selected == true)
         click(tooltip("Next wallpaper"))
         sent("next", nil, nil)
-        click(button("eDP-2"))
-        assert(button("eDP-2").props.selected == true and button("All displays").props.selected == false)
+        click(keyed("scope-eDP-2"))
+        assert(keyed("scope-eDP-2").props.selected == true and keyed("scope-all").props.selected == false)
         assert(keyed("card-eDP-2").props.borderWidth == 1, "the scoped card is marked")
         assert(keyed("card-eDP-1").props.borderWidth == 0)
         click(tooltip("Next wallpaper"))
@@ -500,10 +523,35 @@ PANEL_CHECKS: dict[str, str] = {
         sent("random", nil, nil)
         click(button("Stop animation (keep still)"))
         sent("stop", nil, nil)
+        -- Right-click a playlist: play it on one display only, or open it
+        -- in the app at its own page when the app advertises one.
+        local playlistMenu = rightClick(button("Frog night"))
+        assert(playlistMenu.items[1].kind == "header" and playlistMenu.items[1].label == "Frog night")
+        assert(item(playlistMenu, "Play on all displays") and item(playlistMenu, "Play on eDP-1 only"))
+        choose(playlistMenu, "Play on eDP-2 only")
+        sent("playlist-use", "frog-night", "eDP-2")
+        choose(rightClick(button("Frog night")), "Play on all displays")
+        sent("playlist-use", "frog-night", nil)
+        -- Right-click a display's name for its own actions.
+        local displayMenu = rightClick(button("eDP-1"))
+        assert(displayMenu.items[1].label == "eDP-1 · BOE 0x0BCA", displayMenu.items[1].label)
+        assert(item(displayMenu, "Resume schedule") == nil, "a scheduled display has nothing to resume")
+        choose(displayMenu, "Next wallpaper")
+        sent("next", nil, "eDP-1")
+        choose(rightClick(button("eDP-2")), "Pause animation")
+        sent("pause", nil, "eDP-2")
+        -- Hover shows what a line cannot hold.
+        assert(string.find(keyed("card-eDP-1").props.tooltip, "eDP-1 · BOE 0x0BCA", 1, true))
+        assert(keyed("playlist-frog-day").props.tooltip == "8 wallpapers · on eDP-1, eDP-2")
+        assert(keyed("playlist-mc-day").props.tooltip == "4 wallpapers")
         -- Footer links open the app on the pages it knows today.
         click(button("Schedule"))
         sent("open-app", "schedules", nil)
         assert(closed == 1)
+        choose(rightClick(button("Frog night")), "Open in Wall-in-One")
+        sent("open-app", "playlist:frog-night", nil)
+        choose(rightClick(button("eDP-2")), "Open in Wall-in-One")
+        sent("open-app", "displays:eDP-2", nil)
     """,
     "stale": r"""
         -- A stale status arrives as STATE alone, without a MENU: an open
@@ -535,6 +583,16 @@ PANEL_CHECKS: dict[str, str] = {
         sent("pause", nil, nil)
         click(button("Cozy rain"))
         sent("playlist-use", "cozy-rain", nil)
+        -- Mirrored: one display list, so no "only" items and plain verbs.
+        local playlistMenu = rightClick(button("Cozy rain"))
+        assert(item(playlistMenu, "Play now") and item(playlistMenu, "Play on eDP-1 only") == nil)
+        choose(playlistMenu, "Play now")
+        sent("playlist-use", "cozy-rain", nil)
+        choose(rightClick(button("All displays")), "Next wallpaper")
+        sent("next", nil, nil)
+        -- No advertised deep link: the app's own playlists page.
+        choose(rightClick(button("Cozy rain")), "Open in Wall-in-One")
+        sent("open-app", "playlists", nil)
     """,
     "mixed": r"""
         assert(hasText("Different on each display"))
@@ -546,13 +604,21 @@ PANEL_CHECKS: dict[str, str] = {
         -- A half-paused pair plays explicitly; it never toggles.
         click(tooltip("Play on all displays"))
         sent("play", nil, nil)
-        click(button("eDP-2"))
+        click(keyed("scope-eDP-2"))
         click(tooltip("Resume animation"))
         sent("play", nil, "eDP-2")
-        click(button("eDP-1"))
+        click(keyed("scope-eDP-1"))
         click(tooltip("Pause animation"))
         sent("pause", nil, "eDP-1")
         assert(hasText("eDP-1") and hasText("eDP-2"))
+        -- "Different on each display", spelled out on hover.
+        local titles = keyed("titles").props.tooltip
+        assert(string.find(titles, "eDP-2: rainy-window · Frog night · your pick", 1, true), titles)
+        -- The picked display's menu can resume its schedule.
+        choose(rightClick(button("eDP-2")), "Resume schedule")
+        sent("schedule-follow", nil, "eDP-2")
+        choose(rightClick(button("eDP-2")), "Resume animation")
+        sent("play", nil, "eDP-2")
     """,
     "your-pick": r"""
         assert(hasText("Cozy rain · your pick"))
@@ -628,6 +694,8 @@ PANEL_CHECKS: dict[str, str] = {
     "updating": r"""
         assert(hasText("Wall-in-One is updating"))
         assert(hasText("The service starts again when the update is done."))
+        assert(string.find(keyed("message-updating").props.tooltip, "deployed-upgrade", 1, true),
+            "the lock being waited on is shown on hover")
         assert(#all(function(n) return type(n.props.key) == "string" and string.sub(n.props.key, 1, 7) == "banner-" end) == 0)
     """,
     "not-installed": r"""

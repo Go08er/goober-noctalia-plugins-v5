@@ -59,6 +59,12 @@
       "playlists": "Playlists",
       "schedule": "Schedule"
     },
+    "menu": {
+      "open": "Open in Wall-in-One",
+      "play_all": "Play on all displays",
+      "play_now": "Play now",
+      "play_only": "Play on {display} only"
+    },
     "more": {
       "app_defaults": "Use the app's rotation settings",
       "random": "Random wallpaper",
@@ -88,6 +94,13 @@
       "still_only": "Still only · {reason}",
       "unit_unavailable": "Wallpaper service unavailable",
       "updating": "Wall-in-One is updating"
+    },
+    "tip": {
+      "display": "{display} · {model}",
+      "display_line": "{display}: {name} · {reason}",
+      "display_menu": "Choose for the controls; right-click for this display",
+      "on_screen": "{count} · on {displays}",
+      "wallpapers": "{count} wallpapers"
     },
     "title": "Wall-in-One",
     "transport": {
