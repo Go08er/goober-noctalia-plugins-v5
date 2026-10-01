@@ -111,11 +111,49 @@ local function publish(state)
         stopAnimationsOnBattery = state.stopAnimationsOnBattery == true,
         animationsInhibited = state.animationsInhibited == true,
         animationInhibitionReason = tostring(state.animationInhibitionReason or ""),
+        shuffleSource = tostring(state.shuffleSource or ""),
+        -- "mirrored" or "independent"; empty while nothing is known.
+        displayMode = tostring(state.displayMode or ""),
+        -- The display whose wallpaper drives the desktop colors. Only used to
+        -- order the panel's cards; no color data is published.
+        colorsDisplay = tostring(state.colorsDisplay or ""),
+        -- Wallpapers the runtime skips after a playback problem (taboo).
+        skippedCount = math.max(0, math.floor(tonumber(state.skippedCount) or 0)),
+        outputError = tostring(state.outputError or ""),
+        -- `ctl open` pages a newer app advertises beyond the ones every
+        -- supported app accepts (Release 2 contract; empty today).
+        openPages = if type(state.openPages) == "table" then state.openPages else {},
         runtimeError = tostring(state.runtimeError or ""),
         error = tostring(state.error or ""),
     }
     lastPublished = published
     noctalia.state.set(STATE_KEY, published)
+end
+
+local function asString(value)
+    return if type(value) == "string" then value else ""
+end
+
+-- The connector whose wallpaper drives the desktop colors, if the runtime
+-- names one. Used only for ordering; no color information is published.
+local function colorsConnector(snapshot)
+    if type(snapshot.theme_source) ~= "table" then
+        return ""
+    end
+    local effective = asString(snapshot.theme_source.effective)
+    return if effective ~= "" then effective else asString(snapshot.theme_source.configured)
+end
+
+local function stringList(value)
+    local result = {}
+    if type(value) == "table" then
+        for _, item in ipairs(value) do
+            if type(item) == "string" and item ~= "" then
+                table.insert(result, item)
+            end
+        end
+    end
+    return result
 end
 
 local function publishMenu(snapshot, errorMessage)
@@ -213,6 +251,8 @@ local function publishStatus(line)
     end
 
     local playlist = tostring(snapshot.playlist or "")
+    local skipped = (if type(snapshot.taboo_entries) == "table" then #snapshot.taboo_entries else 0)
+        + math.max(0, math.floor(tonumber(snapshot.taboo_entries_omitted) or 0))
     lastLogged = ""
     publish({
         running = true,
@@ -236,6 +276,12 @@ local function publishStatus(line)
         stopAnimationsOnBattery = snapshot.stop_animations_on_battery == true,
         animationsInhibited = snapshot.animations_inhibited == true,
         animationInhibitionReason = tostring(snapshot.animation_inhibition_reason or ""),
+        shuffleSource = tostring(snapshot.shuffle_source or ""),
+        displayMode = tostring(snapshot.display_mode or ""),
+        colorsDisplay = colorsConnector(snapshot),
+        skippedCount = skipped,
+        outputError = asString(snapshot.output_discovery_error),
+        openPages = stringList(snapshot.open_pages),
         runtimeError = tostring(snapshot.last_error or ""),
         error = "",
     })

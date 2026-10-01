@@ -836,6 +836,50 @@ class ThinClientContract(unittest.TestCase):
             end
         """)
 
+    def test_publish_carries_display_mode_colors_display_and_skipped_count(self) -> None:
+        self.run_service_case(r"""
+            fixtureStatus.display_mode = "independent"
+            fixtureStatus.theme_source = { configured = "eDP-1", effective = "eDP-2", fallback = true }
+            fixtureStatus.taboo_entries = { { durable = true }, { durable = true } }
+            fixtureStatus.taboo_entries_omitted = 3
+            fixtureStatus.output_discovery_error = "no outputs"
+            fixtureStatus.shuffle_source = "manual"
+            fixtureStatus.open_pages = { "library:problems", 7, "" }
+            complete(healthy)
+            local state = states[STATE_KEY]
+            assert(state.displayMode == "independent")
+            assert(state.colorsDisplay == "eDP-2", "the effective colors display wins")
+            assert(state.skippedCount == 5, "listed and omitted skipped wallpapers both count")
+            assert(state.outputError == "no outputs" and state.shuffleSource == "manual")
+            assert(#state.openPages == 1 and state.openPages[1] == "library:problems")
+            -- No palette or color values are published, only which display.
+            for key, value in pairs(state) do
+                assert(not string.find(string.lower(key), "palette", 1, true), key)
+                assert(type(value) ~= "string" or string.match(value, "^#%x%x%x%x%x%x") == nil, key)
+            end
+
+            fixtureStatus.display_mode = "mirrored"
+            fixtureStatus.theme_source = { configured = "eDP-1", fallback = false }
+            update()
+            complete(healthy)
+            assert(states[STATE_KEY].displayMode == "mirrored" and states[STATE_KEY].colorsDisplay == "eDP-1")
+
+            -- An app without these fields publishes neutral values.
+            fixtureStatus.display_mode = nil
+            fixtureStatus.theme_source = nil
+            fixtureStatus.taboo_entries = nil
+            fixtureStatus.taboo_entries_omitted = nil
+            fixtureStatus.open_pages = nil
+            update()
+            complete(healthy)
+            state = states[STATE_KEY]
+            assert(state.displayMode == "" and state.colorsDisplay == "" and state.skippedCount == 0)
+            assert(#state.openPages == 0)
+            update()
+            complete({timedOut=false, exitCode=75})
+            assert(states[STATE_KEY].stale and states[STATE_KEY].skippedCount == 0)
+        """)
+
     def test_rendered_control_errors_and_battery_restrictions(self) -> None:
         runtime = discover_tool("luau")
         if runtime is None:
