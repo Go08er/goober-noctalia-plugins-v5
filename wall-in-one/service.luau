@@ -9,7 +9,8 @@ local STATE_KEY = "wall_in_one_state"
 local MENU_KEY = "wall_in_one_menu"
 local COMMAND_KEY = "wall_in_one_command"
 local READY_KEY = "wall_in_one_ready"
-local PROTOCOL = 3
+-- 4: a command may name one display connector.
+local PROTOCOL = 4
 local STATUS_VERSION = 2
 -- wall_in_one.control.client.EXIT_NOT_RUNNING
 local EXIT_NOT_RUNNING = 3
@@ -44,6 +45,22 @@ local VERBS = {
     random = true,
     ["health-sync"] = true,
 }
+-- The app's `ctl on <connector> <verb>` allow-list (client.py
+-- TARGETED_RUNTIME_ARGUMENTS). Anything else is never sent with a connector.
+local TARGETED_VERBS = {
+    ["playlist-use"] = true,
+    ["schedule-follow"] = true,
+    play = true,
+    pause = true,
+    stop = true,
+    toggle = true,
+    shuffle = true,
+    cycle = true,
+    next = true,
+    previous = true,
+    random = true,
+}
+local MAX_CONNECTOR_BYTES = 256
 
 local queue = {}
 local busy = false
@@ -294,9 +311,16 @@ local function publishStatus(line)
     return true
 end
 
-enqueue = function(verb, argument, allowLaunch)
+enqueue = function(verb, argument, allowLaunch, connector)
     if VERBS[verb] ~= true then
         noctalia.log("wall-in-one: unknown control verb '" .. tostring(verb) .. "'")
+        return
+    end
+    -- A connector turns the verb into `ctl on <connector> <verb>`, which the
+    -- app accepts only for its runtime playback verbs.
+    local target = if type(connector) == "string" then connector else ""
+    if target ~= "" and (TARGETED_VERBS[verb] ~= true or #target > MAX_CONNECTOR_BYTES) then
+        noctalia.log("wall-in-one: control verb '" .. verb .. "' cannot target one display")
         return
     end
     -- Opening the configuration window must work even while startup is
@@ -318,6 +342,7 @@ enqueue = function(verb, argument, allowLaunch)
     table.insert(queue, {
         verb = verb,
         argument = argument,
+        connector = target,
         allowLaunch = if allowLaunch == nil
             then verb ~= "status" and verb ~= "open-app" and verb ~= "launch"
             else allowLaunch == true,
@@ -490,7 +515,7 @@ local function finish(job, result)
         elseif job.verb == "status" and job.allowLaunch then
             beginLaunch(nil)
         elseif job.allowLaunch then
-            beginLaunch({ verb = job.verb, argument = job.argument })
+            beginLaunch({ verb = job.verb, argument = job.argument, connector = job.connector })
         else
             publishStopped("")
         end
@@ -507,7 +532,7 @@ local function finish(job, result)
         clearLaunch()
         local accepted = publishStatus(noctalia.string.trim(tostring(result.stdout or "")))
         if accepted and replay ~= nil then
-            enqueue(replay.verb, replay.argument, false)
+            enqueue(replay.verb, replay.argument, false, replay.connector)
         end
     else
         enqueue("status", nil, false)
@@ -545,6 +570,10 @@ invoke = function(job)
         table.insert(parts, "--sync-runtime-health")
     else
         table.insert(parts, "ctl")
+        if job.connector ~= nil and job.connector ~= "" then
+            table.insert(parts, "on")
+            table.insert(parts, shellQuote(job.connector))
+        end
         table.insert(parts, job.verb)
         if job.argument ~= nil and job.argument ~= "" then
             table.insert(parts, shellQuote(job.argument))
@@ -597,7 +626,12 @@ end
 
 noctalia.state.watch(COMMAND_KEY, function(command)
     if type(command) == "table" and type(command.verb) == "string" then
-        enqueue(command.verb, if command.argument ~= nil then tostring(command.argument) else nil)
+        enqueue(
+            command.verb,
+            if command.argument ~= nil then tostring(command.argument) else nil,
+            nil,
+            if type(command.connector) == "string" then command.connector else nil
+        )
     end
 end)
 

@@ -281,17 +281,36 @@ class ThinClientContract(unittest.TestCase):
         # playback state. Runtime listing and display-mutation verbs do not
         # exist and must never be sent while the GUI is closed.
         self.assertIn("noctalia.json.decode(line)", source)
+        for obsolete in ("publishPlaylists", "publishSchedule", "publishDisplays"):
+            self.assertNotIn(obsolete, source)
+        verbs = source[source.index("local VERBS = {") : source.index("local TARGETED_VERBS = {")]
         for obsolete in (
-            "publishPlaylists",
-            "publishSchedule",
-            "publishDisplays",
-            'playlists = true',
-            'schedule = true',
-            'displays = true',
+            "playlists = true",
+            "schedule = true",
+            "displays = true",
             '["display-assign"] = true',
             '["display-clear"] = true',
         ):
-            self.assertNotIn(obsolete, source)
+            self.assertNotIn(obsolete, verbs)
+        # `ctl on <connector> <verb>` mirrors the app's allow-list exactly
+        # (client.py TARGETED_RUNTIME_ARGUMENTS).
+        targeted = source[source.index("local TARGETED_VERBS = {") : source.index("local MAX_CONNECTOR_BYTES")]
+        self.assertEqual(
+            {left or right for left, right in re.findall(r'(?:\["([a-z-]+)"\]|([a-z]+)) = true', targeted)},
+            {
+                "playlist-use",
+                "schedule-follow",
+                "play",
+                "pause",
+                "stop",
+                "toggle",
+                "shuffle",
+                "cycle",
+                "next",
+                "previous",
+                "random",
+            },
+        )
 
     def test_luau_entries_compile_when_compiler_is_available(self) -> None:
         compiler = discover_tool("luau-compile")
@@ -878,6 +897,44 @@ class ThinClientContract(unittest.TestCase):
             update()
             complete({timedOut=false, exitCode=75})
             assert(states[STATE_KEY].stale and states[STATE_KEY].skippedCount == 0)
+        """)
+
+    def test_one_display_commands_use_ctl_on(self) -> None:
+        self.run_service_case(r"""
+            local quotedBinary = "'/tmp/wall in '\"'\"' one/wall-in-one'"
+            complete(healthy)
+            watchers[COMMAND_KEY]({ verb = "next", connector = "eDP-1", sequence = 1 })
+            assert(calls[#calls].command == quotedBinary .. " ctl on 'eDP-1' next", calls[#calls].command)
+            complete({timedOut=false, exitCode=0})
+            complete(healthy)
+            -- Connector and argument are quoted independently.
+            watchers[COMMAND_KEY]({ verb = "playlist-use", argument = "Night's set", connector = "HDMI A'1", sequence = 2 })
+            assert(calls[#calls].command == quotedBinary
+                .. " ctl on 'HDMI A'\"'\"'1' playlist-use 'Night'\"'\"'s set'", calls[#calls].command)
+            complete({timedOut=false, exitCode=0})
+            complete(healthy)
+            -- Verbs the app cannot target, and absurd connectors, are dropped.
+            local count = #calls
+            watchers[COMMAND_KEY]({ verb = "status", connector = "eDP-1", sequence = 3 })
+            watchers[COMMAND_KEY]({ verb = "open-app", argument = "settings", connector = "eDP-1", sequence = 4 })
+            watchers[COMMAND_KEY]({ verb = "launch", connector = "eDP-1", sequence = 5 })
+            watchers[COMMAND_KEY]({ verb = "next", connector = string.rep("x", 300), sequence = 6 })
+            assert(#calls == count, "an untargetable command was sent")
+            assert(#logs == 4)
+            -- An empty connector is the plain, all-display verb.
+            watchers[COMMAND_KEY]({ verb = "random", connector = "", sequence = 7 })
+            assert(calls[#calls].command == quotedBinary .. " ctl random")
+            complete({timedOut=false, exitCode=0})
+            complete(healthy)
+            -- A command that finds nothing listening is replayed once on the
+            -- same display after startup.
+            watchers[COMMAND_KEY]({ verb = "pause", connector = "eDP-2", sequence = 8 })
+            assert(calls[#calls].command == quotedBinary .. " ctl on 'eDP-2' pause")
+            complete({timedOut=false, exitCode=3})
+            complete({timedOut=false, exitCode=0})
+            complete({timedOut=false, exitCode=0})
+            complete(healthy)
+            assert(calls[#calls].command == quotedBinary .. " ctl on 'eDP-2' pause", "replay lost its display")
         """)
 
     def test_rendered_control_errors_and_battery_restrictions(self) -> None:
