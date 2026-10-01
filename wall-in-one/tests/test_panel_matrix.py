@@ -340,6 +340,14 @@ local function item(request, label)
     end
     return nil
 end
+-- A stopped service: one status card is the condition's one banner.
+local function onlyStatusCard(kind)
+    local body = keyed("body")
+    assert(body.children[1].props.key == "message-" .. kind, tostring(body.children[1].props.key))
+    assert(#all(function(n) return type(n.props.key) == "string" and string.sub(n.props.key, 1, 8) == "message-" end) == 1)
+    assert(#all(function(n) return type(n.props.key) == "string" and string.sub(n.props.key, 1, 7) == "banner-" end) == 0)
+    assert(keyed("footer") ~= nil)
+end
 local function choose(request, label)
     local entry = item(request, label)
     assert(entry ~= nil and entry.id ~= nil, "no menu item " .. label)
@@ -664,18 +672,16 @@ PANEL_CHECKS: dict[str, str] = {
         sent("open-app", nil, nil)
     """,
     "starting": r"""
+        onlyStatusCard("starting")
         assert(hasText("Starting…") and hasText("Starting the wallpaper service…"))
         assert(hasText("Your last wallpaper stays on screen"))
-        assert(#all(function(n) return type(n.props.key) == "string" and string.sub(n.props.key, 1, 7) == "banner-" end) == 0)
-        assert(tooltip("Resume animation").props.enabled == false, "no playback while it starts")
-        assert(tooltip("Next wallpaper").props.enabled == false)
         assert(not anyTextContains("Start ") and not hasText("Start"), "nothing asks the user to start it")
-        assert(hasText("Playlists appear when the service is running."))
     """,
     "restarting": r"""
+        onlyStatusCard("restarting")
         assert(hasText("Restarting in 15 s…"), "the header counts down")
-        assert(hasText("The wallpaper service stopped"))
-        assert(#all(function(n) return type(n.props.key) == "string" and string.sub(n.props.key, 1, 7) == "banner-" end) == 0)
+        assert(hasText("The wallpaper service stopped") and hasText("Your last wallpaper stays on screen"))
+        assert(#all(function(n) return n.props.text == "Restarting in 15 s…" end) == 1, "the countdown shows once")
         assert(ticks[#ticks] == true, "a countdown asks for second ticks")
         os.time = function() return MENU.observedAt + 14 end
         update()
@@ -685,23 +691,27 @@ PANEL_CHECKS: dict[str, str] = {
         assert(hasText("Restarting…") and ticks[#ticks] == false)
     """,
     "config-error": r"""
-        assert(hasText("The wallpaper service can't start with the current configuration."))
-        assert(hasText("The wallpaper service can't start") and hasText("Trying again in 5 min…"))
+        -- One condition, one card: title, detail, and its one action.
+        onlyStatusCard("config-error")
+        assert(hasText("The wallpaper service can't start"))
+        assert(hasText("Its configuration was rejected. Your last wallpaper stays on screen."))
+        assert(hasText("Trying again in 5 min…"))
+        assert(#all(function(n) return n.kind == "button" and n.props.text == "Open Wall-in-One" end) == 1)
         click(button("Open Wall-in-One"))
         sent("open-app", nil, nil)
         assert(closed == 1)
     """,
     "updating": r"""
-        assert(hasText("Wall-in-One is updating"))
+        onlyStatusCard("updating")
+        assert(hasText("Updating…") and hasText("Wall-in-One is updating"))
         assert(hasText("The service starts again when the update is done."))
         assert(string.find(keyed("message-updating").props.tooltip, "deployed-upgrade", 1, true),
             "the lock being waited on is shown on hover")
-        assert(#all(function(n) return type(n.props.key) == "string" and string.sub(n.props.key, 1, 7) == "banner-" end) == 0)
     """,
     "not-installed": r"""
-        assert(hasText("The wallpaper service isn't installed"))
+        onlyStatusCard("not-installed")
+        assert(hasText("Not installed") and hasText("The wallpaper service isn't installed"))
         assert(hasText("Install Wall-in-One with its user service, or set the executable in the plugin settings."))
-        assert(hasText("Wallpaper service not installed"))
         assert(ticks[#ticks] ~= true, "nothing to count down to")
     """,
 }

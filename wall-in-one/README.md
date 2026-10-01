@@ -223,8 +223,6 @@ The panel is the app's player bar, unfolded, and uses the same words:
   open it in the app. Hovering a card, the header or a banner shows what a
   line can't hold, such as each display's reason when they differ.
 - **Banners.** There is one per condition, each with one action:
-  - a configuration the service can't start with, or an unreadable status:
-    **Open Wall-in-One**;
   - a playback error or a failed command: **Open app**;
   - status unavailable: **Refresh**;
   - animations paused on battery: **Battery settings**;
@@ -233,9 +231,12 @@ The panel is the app's player bar, unfolded, and uses the same words:
   page with `wall-in-one ctl open`.
 
 Opening the panel only refreshes the status. The companion starts the service
-when it loads and keeps it up, so a stopped service shows a status line such
-as "Restarting in 15 s…" or "Wall-in-One is updating", never a Start button.
-See [Keeping the service up](#keeping-the-service-up).
+when it loads and keeps it up. While it isn't running, the header's status
+line (such as "Restarting in 15 s…" or "Updating…") and one status card say
+what is happening; there is never a Start button. When only the app can fix
+the problem, such as a configuration the service rejects or a status it can't
+read, the card has **Open Wall-in-One**. See
+[Keeping the service up](#keeping-the-service-up).
 
 When the app's **Stop animations on battery** option is enabled, a banner says
 so. It does not change your chosen playlist, manual playback state, or

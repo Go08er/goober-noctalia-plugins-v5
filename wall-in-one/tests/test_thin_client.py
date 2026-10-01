@@ -219,6 +219,8 @@ class ThinClientContract(unittest.TestCase):
             "panel.card.starting",
             "panel.life.checking",
             "panel.life.config_error",
+            "panel.life.config_error_detail",
+            "panel.life.error",
             "panel.life.disabled",
             "panel.life.disabled_detail",
             "panel.life.not_installed",
@@ -232,6 +234,7 @@ class ThinClientContract(unittest.TestCase):
             "panel.life.updating_detail",
             "panel.summary.config_error",
             "panel.summary.disabled",
+            "panel.summary.error",
             "panel.summary.not_installed",
             "panel.summary.restarting",
             "panel.summary.start_limit",
@@ -1353,6 +1356,8 @@ class ThinClientContract(unittest.TestCase):
         """
         panel_checks = r"""
             assert(hasText(tree, "choose a library root"), "panel hid the actionable control failure")
+            -- One card carries it, with its one action; no separate banner.
+            assert(hasText(tree, "panel.life.error") and hasText(tree, "panel.open_app"))
             local current = {
                 running = true, playlist = "Day", playbackState = "paused", source = "manual",
                 animationsInhibited = true, animationInhibitionReason = "battery",

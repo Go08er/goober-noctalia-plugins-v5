@@ -179,7 +179,11 @@ local LIFECYCLE = {
         glyph = "alert-circle",
         summary = "panel.summary.config_error",
         title = "panel.life.config_error",
+        subtitle = "panel.life.config_error_detail",
         wait = "panel.life.retrying_in",
+        tone = "error",
+        -- Only the app can fix a configuration the service rejects.
+        openApp = true,
     },
     ["start-limit"] = {
         glyph = "alert-triangle",
@@ -204,13 +208,25 @@ local LIFECYCLE = {
         summary = "panel.summary.unit_unavailable",
         title = "panel.life.unit_unavailable",
     },
+    -- A status the companion could not read, or could not ask for.
+    error = {
+        glyph = "alert-circle",
+        summary = "panel.summary.error",
+        title = "panel.life.error",
+        tone = "error",
+        openApp = true,
+    },
 }
 
 local function lifecycleInfo()
     if starting() then
         return LIFECYCLE.starting
     end
-    return LIFECYCLE[tostring(field("lifecycle") or "")] or LIFECYCLE.checking
+    local named = LIFECYCLE[tostring(field("lifecycle") or "")]
+    if tostring(field("error") or "") ~= "" and (named == nil or named == LIFECYCLE.checking) then
+        return LIFECYCLE.error
+    end
+    return named or LIFECYCLE.checking
 end
 
 -- Seconds until the service's next start attempt, or nil.
@@ -231,13 +247,16 @@ local function duration(seconds)
 end
 
 -- The card's second line. A countdown lives on the header's status line, so
--- a waiting state's card only reassures.
+-- the card explains and reassures.
 local function lifecycleSubtitle(info)
-    if info.wait ~= nil then
-        return noctalia.tr("panel.card.last_stays")
+    if info == LIFECYCLE.error then
+        return tostring(field("error") or "")
     end
     if info.subtitle ~= nil then
         return noctalia.tr(info.subtitle)
+    end
+    if info.wait ~= nil then
+        return noctalia.tr("panel.card.last_stays")
     end
     local detail = tostring(field("lifecycleDetail") or "")
     return if detail ~= "" then detail else noctalia.tr("panel.card.last_stays")
@@ -253,8 +272,6 @@ local function summary()
         local seconds = secondsToRestart()
         if info.wait ~= nil and seconds ~= nil and seconds > 0 then
             return noctalia.tr(info.wait, { time = duration(seconds) })
-        elseif info.wait ~= nil then
-            return noctalia.tr("panel.life.restarting_now")
         end
         return noctalia.tr(info.summary)
     end
@@ -318,7 +335,7 @@ end
 -- out, so unkeyed siblings that come and go (banners, cards, rows) would
 -- inherit each other's glyphs, sizes and flex. Varying props are always set.
 
-local function picture(key, path, width, height, glyph)
+local function picture(key, path, width, height, glyph, tone)
     if path ~= "" and noctalia.fileExists(path) then
         return ui.image({ key = key, path = path, width = width, height = height, radius = 6, fit = "cover" })
     end
@@ -331,7 +348,12 @@ local function picture(key, path, width, height, glyph)
         align = "center",
         justify = "center",
     }, {
-        ui.glyph({ key = "glyph", name = glyph, size = math.min(18, height - 10), color = "on_surface_variant" }),
+        ui.glyph({
+            key = "glyph",
+            name = glyph,
+            size = math.min(18, height - 10),
+            color = tone or "on_surface_variant",
+        }),
     })
 end
 
@@ -429,10 +451,28 @@ local function displayCard(display, label)
 end
 
 -- A placeholder card while the service starts.
-local function messageCard(key, glyph, title, subtitle)
+-- The one card a state without displays shows. `action` adds its single
+-- button, for the states only the app can fix.
+local function messageCard(key, glyph, title, subtitle, action, tone)
     -- The detail behind a state (a start error, the lock being waited on)
     -- is there on hover rather than in the card.
     local detail = tostring(field("lifecycleDetail") or "")
+    local text = {
+        ui.label({ key = "title", text = title, fontSize = 13, fontWeight = "bold", maxLines = 2 }),
+        ui.label({ key = "subtitle", text = subtitle, fontSize = 11, color = "on_surface_variant", maxLines = 3 }),
+    }
+    if action ~= nil then
+        table.insert(text, ui.row({ key = "action-row" }, {
+            ui.button({
+                key = "action",
+                text = action.text,
+                variant = "outline",
+                controlSize = "sm",
+                fontSize = 12,
+                onClick = action.run,
+            }),
+        }))
+    end
     return ui.row({
         key = "message-" .. key,
         gap = 8,
@@ -442,25 +482,39 @@ local function messageCard(key, glyph, title, subtitle)
         fill = CARD_FILL,
         tooltip = if detail ~= "" then detail else nil,
     }, {
-        picture("picture", "", THUMB_WIDTH, THUMB_HEIGHT, glyph),
-        ui.column({ key = "text", gap = 2, flexGrow = 1 }, {
-            ui.label({ key = "title", text = title, fontSize = 13, fontWeight = "bold", maxLines = 2 }),
-            ui.label({ key = "subtitle", text = subtitle, fontSize = 11, color = "on_surface_variant", maxLines = 2 }),
-        }),
+        picture("picture", "", THUMB_WIDTH, THUMB_HEIGHT, glyph, tone),
+        ui.column({ key = "text", gap = 2, flexGrow = 1 }, text),
     })
 end
 
 local function cards()
     if not running() and not stale() then
-        -- One status card: what the service is doing about it.
+        -- One status card for one condition: what is wrong, what the
+        -- service is doing about it, and the one action when there is one.
         local info = lifecycleInfo()
-        local key = if starting() then "starting" else tostring(field("lifecycle") or "checking")
-        return { messageCard(key, info.glyph, noctalia.tr(info.title), lifecycleSubtitle(info)) }
+        local key = if info == LIFECYCLE.error
+            then "error"
+            elseif starting() then "starting"
+            else tostring(field("lifecycle") or "checking")
+        local action = if info.openApp
+            then {
+                text = noctalia.tr("panel.open_app"),
+                run = function()
+                    openApp(nil, nil)
+                end,
+            }
+            else nil
+        return { messageCard(key, info.glyph, noctalia.tr(info.title), lifecycleSubtitle(info), action, info.tone) }
     end
     local list = displays()
     if #list == 0 then
         return {
-            messageCard("nothing", "photo", noctalia.tr("panel.card.nothing"), noctalia.tr("panel.card.nothing_detail")),
+            messageCard(
+                "nothing",
+                "photo",
+                noctalia.tr("panel.card.nothing"),
+                noctalia.tr("panel.card.nothing_detail")
+            ),
         }
     end
     local result = {}
@@ -527,32 +581,8 @@ end
 -- One banner per condition, each with exactly one action.
 local function banners()
     local result = {}
-    if not running() and not starting() then
-        -- Restarting needs no banner: the service is already on it. A
-        -- configuration it cannot start with, or an unreadable status, is
-        -- something only the app can fix.
-        local message = tostring(field("error") or "")
-        if message == "" and field("lifecycle") == "config-error" then
-            message = tostring(field("lifecycleDetail") or "")
-            if message == "" then
-                message = noctalia.tr("state.config_error")
-            end
-        end
-        if message ~= "" then
-            table.insert(result, banner({
-                key = "error",
-                glyph = "alert-circle",
-                tone = "error",
-                message = message,
-                action = noctalia.tr("panel.open_app"),
-                run = function()
-                    openApp(nil, nil)
-                end,
-            }))
-        end
-        return result
-    end
-    if starting() then
+    if not running() then
+        -- The status card is this condition's one banner.
         return result
     end
     local problem = runtimeProblem()

@@ -38,14 +38,15 @@
     "life": {
       "checking": "Checking the wallpaper service…",
       "config_error": "The wallpaper service can't start",
+      "config_error_detail": "Its configuration was rejected. Your last wallpaper stays on screen.",
       "disabled": "The wallpaper service is turned off",
       "disabled_detail": "wall-in-one.service is masked. Unmask it to let the companion start it.",
+      "error": "The wallpaper service isn't answering properly",
       "minutes": "{count} min",
       "not_installed": "The wallpaper service isn't installed",
       "not_installed_detail": "Install Wall-in-One with its user service, or set the executable in the plugin settings.",
       "restarting": "The wallpaper service stopped",
       "restarting_in": "Restarting in {time}…",
-      "restarting_now": "Restarting…",
       "retrying_in": "Trying again in {time}…",
       "seconds": "{count} s",
       "start_limit": "The wallpaper service keeps stopping",
@@ -81,19 +82,20 @@
       "all": "All displays"
     },
     "summary": {
-      "config_error": "Can't start the wallpaper service",
+      "config_error": "Can't start",
       "different": "Different on each display",
-      "disabled": "Wallpaper service turned off",
-      "not_installed": "Wallpaper service not installed",
+      "disabled": "Turned off",
+      "error": "Not answering",
+      "not_installed": "Not installed",
       "nothing": "No wallpaper on screen",
       "paused": "Paused · {reason}",
       "restarting": "Restarting…",
       "stale": "Status unavailable · last known",
-      "start_limit": "Wallpaper service keeps stopping",
+      "start_limit": "Keeps stopping",
       "starting": "Starting…",
       "still_only": "Still only · {reason}",
-      "unit_unavailable": "Wallpaper service unavailable",
-      "updating": "Wall-in-One is updating"
+      "unit_unavailable": "Unavailable",
+      "updating": "Updating…"
     },
     "tip": {
       "display": "{display} · {model}",
