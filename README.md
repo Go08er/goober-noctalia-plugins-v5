@@ -15,7 +15,7 @@ catalogs; add it as a custom Git source using one of the methods below.
 | Plugin | Version | Status |
 | --- | --- | --- |
 | `goober/hydra-update-examiner` | `0.4.1` | API 15 minimum, streamlined v5 settings |
-| `goober/wall-in-one` | `0.2.0` | **Pre-alpha, in testing.** API 17 minimum; launcher and thin client for the [Wall-in-One](https://github.com/Go08er/wall-in-one) app, which is also pre-alpha |
+| `goober/wall-in-one` | `0.2.0` | **Pre-alpha, in testing.** API 32 minimum (hosts at API 17–31 get `0.1.3`); launcher and thin client for the [Wall-in-One](https://github.com/Go08er/wall-in-one) app, which is also pre-alpha |
 
 ## Repository layout
 
@@ -46,10 +46,11 @@ tests/vm/
 
 Noctalia v5 discovers Git sources through `catalog.toml`. Each plugin lives in
 a root directory matching the plugin part of its `author/plugin` id. Hydra
-targets API 15. Wall-in-One targets API 17, which starts its singleton service
-when enabled and exposes lifecycle reasons. These are minimum API levels, not
-the test host's version: updating the host does not require dropping support
-for older compatible hosts.
+targets API 15. Wall-in-One targets API 32 (Noctalia 5.2) for Luau modules,
+panel context menus and container tooltips; its `[[plugin.release]]` row in
+`catalog.toml` keeps companion `0.1.3` (API 17) installable on older hosts.
+These are minimum API levels, not the test host's version: updating the host
+does not require dropping support for older compatible hosts.
 
 ## Install from GitHub
 

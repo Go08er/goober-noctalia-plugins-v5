@@ -17,6 +17,7 @@ from typing import Any, Iterable
 
 ROOT = Path(__file__).resolve().parents[1]
 SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
+COMMIT_SHA = re.compile(r"^[0-9a-f]{40}$")
 PLUGIN_ID = re.compile(r"^[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.-]*$")
 TRANSLATION_KEY_SEGMENT = re.compile(r"^[a-z0-9-][a-z0-9_-]*$")
 WIDGET_ACTIONS_PLUGIN_API = 14
@@ -929,6 +930,42 @@ class Validator:
             self.validate_runtime_references(entry_path, translations, allowed_settings, plugin_api)
         return manifest, manifest_path
 
+    def validate_release_rows(self, catalog_path: Path, row: dict[str, Any], index: int) -> None:
+        """Mirror the host's `[[plugin.release]]` parser, which skips bad rows with a warning."""
+
+        releases = row.get("release")
+        if releases is None:
+            return
+        context = f"plugin[{index}].release"
+        if not isinstance(releases, list):
+            self.error(catalog_path, f"{context} must be an array of tables")
+            return
+        tip = row.get("plugin_api")
+        levels: list[int] = []
+        for position, release in enumerate(releases):
+            where = f"{context}[{position}]"
+            if not isinstance(release, dict):
+                self.error(catalog_path, f"{where} must be a table")
+                continue
+            unknown = sorted(set(release) - {"plugin_api", "version", "rev"})
+            if unknown:
+                self.error(catalog_path, f"{where} has unknown field(s): {', '.join(unknown)}")
+            level = release.get("plugin_api")
+            if type(level) is not int or level <= 0:
+                self.error(catalog_path, f"{where}.plugin_api must be a positive integer")
+            else:
+                levels.append(level)
+                if type(tip) is int and level >= tip:
+                    self.error(catalog_path, f"{where}.plugin_api must be below the tip's {tip}; the host ignores it")
+            version = release.get("version")
+            if not isinstance(version, str) or SEMVER.fullmatch(version) is None:
+                self.error(catalog_path, f"{where}.version must use MAJOR.MINOR.PATCH")
+            revision = release.get("rev")
+            if not isinstance(revision, str) or COMMIT_SHA.fullmatch(revision) is None:
+                self.error(catalog_path, f"{where}.rev must be a full 40-character lowercase commit sha")
+        if len(levels) != len(set(levels)):
+            self.error(catalog_path, f"{context} repeats a plugin_api level")
+
     def validate_shell_helpers(self) -> None:
         shellcheck = shutil.which("shellcheck")
         if self.require_shellcheck and shellcheck is None:
@@ -1023,6 +1060,8 @@ class Validator:
         for plugin_id, (_, index) in catalog_rows.items():
             if plugin_id not in manifests:
                 self.error(catalog_path, f"plugin[{index}] has no matching immediate plugin directory")
+        for plugin_id, (row, index) in catalog_rows.items():
+            self.validate_release_rows(catalog_path, row, index)
 
         self.validate_shell_helpers()
 

@@ -101,7 +101,8 @@ retry sooner.
   package. Earlier status-schema-1 app builds are incompatible; follow the app's
   [migration guide](https://github.com/Go08er/wall-in-one/blob/main/docs/migrating.md)
   before enabling this companion.
-- Noctalia 5 with plugin API 17 or newer.
+- Noctalia 5.2 or newer (plugin API 32). On an older host, the catalog's
+  release row installs companion 0.1.3 (API 17) instead.
 
 Companion **v0.2.0** works with application **v0.1.4** as released. A later
 app can add the optional status fields listed under

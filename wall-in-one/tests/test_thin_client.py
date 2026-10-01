@@ -76,9 +76,15 @@ class ThinClientContract(unittest.TestCase):
         self.assertEqual(manifest["id"], "goober/wall-in-one")
         self.assertEqual(manifest["name"], "Wall-in-One")
         self.assertEqual(manifest["version"], "0.2.0")
-        # Nothing the rework uses needs a newer host: images, button
-        # `selected`/`tooltip`/`controlSize` and closures predate API 17.
-        self.assertEqual(manifest["plugin_api"], 17)
+        # Noctalia 5.2's level: modules (22), context menus (28) and
+        # container tooltips (32). Older hosts get 0.1.3 from catalog.toml.
+        self.assertEqual(manifest["plugin_api"], 32)
+        catalog = tomllib.loads((ROOT.parent / "catalog.toml").read_text(encoding="utf-8"))
+        row = next(item for item in catalog["plugin"] if item["id"] == "goober/wall-in-one")
+        self.assertEqual(
+            row["release"],
+            [{"plugin_api": 17, "version": "0.1.3", "rev": "931dba1b00e64150c028783dcfe8184f1e329b12"}],
+        )
         controls = manifest["panel"][0]
         self.assertEqual((controls["width"], controls["height"]), (380, 600))
         self.assertEqual(controls["placement"], "attached")
