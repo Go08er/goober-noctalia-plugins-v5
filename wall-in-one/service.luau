@@ -27,8 +27,12 @@ local STARTUP_PREPARE_TIMEOUT_MS = 55000
 local STARTUP_POLL_MS = 250
 local STARTUP_TIMEOUT_SECONDS = 60
 local QUEUE_LIMIT = 8
--- The finest wake-up: an attempt due now.
+-- The finest wake-up: an app launch settling, or an attempt due now.
 local TICK_MS = 1000
+-- `ctl open` launched the app: further opens wait this long, then the last
+-- requested page is shown once, instead of starting a second process.
+local APP_SETTLE_SECONDS = 8
+local APP_OPEN_TIMEOUT_MS = 15000
 -- A command that found the runtime down is replayed after the next start
 -- only if that start comes this soon; otherwise it is dropped.
 local REPLAY_MAX_AGE_SECONDS = 60
@@ -93,7 +97,8 @@ local probeWarned = false
 local directConfigError = false
 local replayQueuedAt = 0
 local nextPollAt = 0
-local invoke, pump, applyInterval, launchDirect, enqueue, inspect
+local appOpen = { inFlight = false, settleUntil = 0, pending = nil, last = nil }
+local invoke, pump, applyInterval, launchDirect, enqueue, inspect, openApp
 
 -- A widget can load before this service does. Clear the handshake so early
 -- clicks queue instead of vanishing.
@@ -332,7 +337,7 @@ enqueue = function(verb, argument, allowLaunch, connector)
     -- Opening the configuration window must work even while startup is
     -- awaiting migration/root selection or a slow user-unit preflight.
     if verb == "open-app" then
-        invoke({ verb = verb, argument = argument, allowLaunch = false })
+        openApp(argument)
         return
     end
     if verb == "status" or verb == "health-sync" then
@@ -362,14 +367,19 @@ local function configuredIntervalMs()
 end
 
 -- Wake when the next keep-alive attempt is due (never later than the poll
--- interval), and at the startup rate while starting. The panel counts down
--- by itself.
+-- interval), every second while an app launch settles, and at the startup
+-- rate while starting. The panel counts down by itself.
 applyInterval = function()
     local interval = configuredIntervalMs()
     if launching then
         interval = STARTUP_POLL_MS
-    elseif restartAt > 0 then
-        interval = math.min(interval, math.max(TICK_MS, (restartAt - os.time()) * 1000))
+    else
+        if restartAt > 0 then
+            interval = math.min(interval, math.max(TICK_MS, (restartAt - os.time()) * 1000))
+        end
+        if appOpen.pending ~= nil or appOpen.settleUntil > os.time() then
+            interval = TICK_MS
+        end
     end
     noctalia.setUpdateInterval(interval)
 end
@@ -747,6 +757,49 @@ local function finish(job, result)
     end
 end
 
+-- `ctl open <page>` raises a running app on that page, or launches it with
+-- --open-page when it is not running: one path, never a second process.
+-- While a launch settles, further requests are held and the last page is
+-- shown once.
+openApp = function(page)
+    local target = if type(page) == "string" and page ~= "" then page else "browse"
+    if appOpen.inFlight or os.time() < appOpen.settleUntil then
+        appOpen.pending = target
+        applyInterval()
+        return
+    end
+    local command = binary()
+    if command == nil then
+        publishActionError(noctalia.tr("state.missing_binary"))
+        return
+    end
+    appOpen.inFlight = true
+    appOpen.last = target
+    local accepted = noctalia.runAsync(shellQuote(command) .. " ctl open " .. shellQuote(target), function(result)
+        appOpen.inFlight = false
+        if string.find(tostring(result.stdout or ""), "launch requested", 1, true) ~= nil then
+            appOpen.settleUntil = os.time() + APP_SETTLE_SECONDS
+        elseif result.timedOut or result.exitCode ~= 0 then
+            local detail = noctalia.string.trim(tostring(result.stderr or ""))
+            publishActionError(if detail ~= "" then detail else noctalia.tr("state.failed"))
+        end
+        applyInterval()
+    end, APP_OPEN_TIMEOUT_MS)
+    if not accepted then
+        appOpen.inFlight = false
+        publishActionError(noctalia.tr("state.failed"))
+    end
+end
+
+local function flushAppOpen()
+    if appOpen.pending == nil or appOpen.inFlight or os.time() < appOpen.settleUntil then
+        return
+    end
+    local page = appOpen.pending
+    appOpen.pending = nil
+    openApp(page)
+end
+
 invoke = function(job)
     if job.verb == "launch" then
         -- An explicit request: look now, and start now if it is simply down.
@@ -762,19 +815,6 @@ invoke = function(job)
         table.clear(queue)
         publishStopped("")
         setLifecycle("not-installed", noctalia.tr("state.missing_binary"))
-        return
-    end
-
-    if job.verb == "open-app" then
-        local parts = { shellQuote(command) }
-        if job.argument ~= nil and job.argument ~= "" then
-            table.insert(parts, "ctl")
-            table.insert(parts, "open")
-            table.insert(parts, shellQuote(job.argument))
-        end
-        if not noctalia.runAsync(table.concat(parts, " ")) then
-            publishActionError(noctalia.tr("state.failed"))
-        end
         return
     end
 
@@ -821,6 +861,7 @@ end
 
 function update()
     applyInterval()
+    flushAppOpen()
     if restartAt > 0 and not launching then
         local now = os.time()
         if now >= restartAt and not busy and #queue == 0 then

@@ -999,6 +999,35 @@ class ThinClientContract(unittest.TestCase):
             assert(#logs >= 1)
         """)
 
+    def test_open_app_raises_or_launches_once(self) -> None:
+        self.run_service_case(r"""
+            local quotedBinary = "'/tmp/wall in '\"'\"' one/wall-in-one'"
+            complete(healthy)
+            -- One path for both cases: `ctl open` raises a running app or
+            -- launches it on that page.
+            onIpc("open-app", nil)
+            assert(calls[#calls].command == quotedBinary .. " ctl open 'browse'")
+            assert(calls[#calls].timeout == 15000)
+            local total = #calls
+            onIpc("open-app", { argument = "schedules" })
+            onIpc("open-app", { argument = "playlists" })
+            assert(#calls == total, "a second open while one is in flight")
+            complete({ timedOut=false, exitCode=0, stdout="launch requested for browse", stderr="" })
+            assert(intervals[#intervals] == 1000)
+            tick(3)
+            if ran("ctl status") then complete(healthy) end
+            assert(count("ctl open") == 1, "opened again while the launch settles")
+            tick(6)
+            assert(count("ctl open 'playlists'") == 1 and count("ctl open 'schedules'") == 0,
+                "the last requested page is shown once")
+            answer("ctl open 'playlists'", { timedOut=false, exitCode=0, stdout="opened playlists", stderr="" })
+            answer("ctl status", healthy)
+            -- A failure is reported without marking the runtime stopped.
+            onIpc("open-app", { argument = "settings" })
+            answer("ctl open 'settings'", { timedOut=false, exitCode=1, stdout="", stderr="the settings page is not available" })
+            assert(published().running and published().error == "the settings page is not available")
+        """)
+
     def test_a_failed_action_keeps_the_runtime_state(self) -> None:
         self.run_service_case(r"""
             complete(healthy)

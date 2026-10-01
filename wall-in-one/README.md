@@ -125,6 +125,11 @@ With an executable override, or without `systemctl`, the companion is the only
 supervisor: it restarts the direct runtime on the same schedule, and a
 preflight exit 78 is retried every 5 minutes.
 
+**Open Wall-in-One** and the footer links run `wall-in-one ctl open <page>`,
+which raises the running app on that page or starts it there. While a start is
+settling, further requests wait and the last page is shown once, so a double
+click never starts a second process.
+
 ## Requirements
 
 - `wall-in-one` — the application itself
