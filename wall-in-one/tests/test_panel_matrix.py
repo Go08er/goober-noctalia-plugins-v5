@@ -293,6 +293,19 @@ onOpen(nil)
 assert(#commands == 1, "opening sent more than one command")
 sent("status", nil, nil)
 assert(not anyTextContains("following schedule"), "panel guessed a schedule source")
+-- Noctalia reuses a detached node with the same type and key and keeps the
+-- props a new render omits, so every node is keyed, uniquely among its
+-- siblings, and unkeyed siblings would trade glyphs and sizes.
+walk(tree, function(node)
+    local seen = {}
+    for _, child in ipairs(node.children) do
+        assert(type(child.props.key) == "string" and child.props.key ~= "",
+            "unkeyed " .. child.kind .. " under " .. tostring(node.props.key))
+        local identity = child.kind .. ":" .. child.props.key
+        assert(not seen[identity], "duplicate key " .. identity)
+        seen[identity] = true
+    end
+end)
 """
 
 # Per-fixture checks on the service's published state (Luau, after
@@ -391,13 +404,16 @@ PANEL_CHECKS: dict[str, str] = {
         assert(hasText("Playing · Next in 12 min") and hasText("Playing · Next in 25 min"))
         assert(hasText("Frog day · from schedule until 18:00"), "header summary")
         assert(#all(function(n) return n.kind == "image" end) == 4, "two thumbnails and two covers")
+        assert(keyed("playlist-frog-day").props.fill == "primary/0.12", "the playlist on screen is tinted")
+        assert(keyed("playlist-mc-day").props.fill == "surface_variant/0", "the tint is always set, then cleared")
         -- Scope: all displays by default, then one display via ctl on.
         assert(button("All displays").props.selected == true)
         click(tooltip("Next wallpaper"))
         sent("next", nil, nil)
         click(button("eDP-2"))
         assert(button("eDP-2").props.selected == true and button("All displays").props.selected == false)
-        assert(keyed("card-eDP-2").props.border == "primary", "the scoped card is marked")
+        assert(keyed("card-eDP-2").props.borderWidth == 1, "the scoped card is marked")
+        assert(keyed("card-eDP-1").props.borderWidth == 0)
         click(tooltip("Next wallpaper"))
         sent("next", nil, "eDP-2")
         click(tooltip("Shuffle the order"))
@@ -429,6 +445,14 @@ PANEL_CHECKS: dict[str, str] = {
         assert(closed == 1)
     """,
     "stale": r"""
+        -- A stale status arrives as STATE alone, without a MENU: an open
+        -- panel must redraw from it.
+        local fresh = table.clone(STATE)
+        fresh.stale = false
+        noctalia.state.set("wall_in_one_state", fresh)
+        noctalia.state.set("wall_in_one_menu", MENU)
+        assert(not hasText("Status unavailable · last known"))
+        noctalia.state.set("wall_in_one_state", STATE)
         assert(hasText("Status unavailable · last known"))
         assert(hasText("Status unavailable, showing the last known state"))
         assert(keyed("card-eDP-1").props.opacity == 0.55, "stale cards are dimmed")
@@ -514,7 +538,8 @@ PANEL_CHECKS: dict[str, str] = {
     """,
     "service-down": r"""
         assert(hasText("The wallpaper service isn't running, so nothing changes on schedule"))
-        assert(hasText("Wallpaper service isn't running") and hasText("Your last wallpaper stays on screen"))
+        assert(hasText("Wallpaper service isn't running"), "header")
+        assert(#all(function(n) return type(n.props.key) == "string" and string.sub(n.props.key, 1, 5) == "card-" end) == 0)
         assert(hasText("Playlists appear when the service is running."))
         assert(tooltip("Next wallpaper").props.enabled == false)
         click(button("Start"))
@@ -524,6 +549,7 @@ PANEL_CHECKS: dict[str, str] = {
     """,
     "starting": r"""
         assert(hasText("Starting…") and hasText("Starting the wallpaper service…"))
+        assert(hasText("Your last wallpaper stays on screen"))
         assert(#all(function(n) return type(n.props.key) == "string" and string.sub(n.props.key, 1, 7) == "banner-" end) == 0)
         assert(tooltip("Start the wallpaper service").props.enabled == false, "no second start while starting")
     """,

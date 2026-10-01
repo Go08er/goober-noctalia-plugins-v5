@@ -8,8 +8,8 @@ local STATE_KEY = "wall_in_one_state"
 local MENU_KEY = "wall_in_one_menu"
 local COMMAND_KEY = "wall_in_one_command"
 
-local THUMB_WIDTH = 84
-local THUMB_HEIGHT = 48
+local THUMB_WIDTH = 76
+local THUMB_HEIGHT = 43
 local COVER_SIZE = 30
 local CARD_FILL = "surface_variant/0.35"
 local BANNER_FILL = "surface_variant/0.55"
@@ -211,19 +211,25 @@ local function playbackLine(display)
     return glyph, text, "on_surface_variant"
 end
 
-local function thumbnail(path, width, height, radius, fallbackGlyph)
+-- Every node below has a key naming its role. Noctalia reuses a detached
+-- node with the same type and key and keeps any prop the new render leaves
+-- out, so unkeyed siblings that come and go (banners, cards, rows) would
+-- inherit each other's glyphs, sizes and flex. Varying props are always set.
+
+local function picture(key, path, width, height, glyph)
     if path ~= "" and noctalia.fileExists(path) then
-        return ui.image({ path = path, width = width, height = height, radius = radius, fit = "cover" })
+        return ui.image({ key = key, path = path, width = width, height = height, radius = 6, fit = "cover" })
     end
     return ui.column({
+        key = key .. "-icon",
         width = width,
         height = height,
-        radius = radius,
+        radius = 6,
         fill = CARD_FILL,
         align = "center",
         justify = "center",
     }, {
-        ui.glyph({ name = fallbackGlyph, size = math.min(20, height - 8), color = "on_surface_variant" }),
+        ui.glyph({ key = "glyph", name = glyph, size = math.min(18, height - 10), color = "on_surface_variant" }),
     })
 end
 
@@ -237,44 +243,52 @@ local function displayCard(display, label)
     if name == "" then
         name = noctalia.tr("panel.card.nothing")
     end
-    local reasonRow = {
+    local title = {
+        ui.label({ key = "name", text = name, fontSize = 13, fontWeight = "bold", maxLines = 1, flexGrow = 1 }),
+    }
+    if label ~= "" then
+        table.insert(title, ui.label({ key = "label", text = label, fontSize = 11, color = "on_surface_variant" }))
+    end
+    local glyph, line, lineColor = playbackLine(display)
+    local text = {
+        ui.row({ key = "title", gap = 6, align = "center" }, title),
         ui.label({
+            key = "why",
             text = reasonText(display),
             fontSize = 11,
             color = "on_surface_variant",
-            maxLines = 1,
-            flexGrow = 1,
+            maxLines = 2,
+        }),
+        ui.row({ key = "state", gap = 4, align = "center" }, {
+            ui.glyph({ key = "glyph", name = glyph, size = 12, color = lineColor }),
+            ui.label({ key = "text", text = line, fontSize = 11, color = lineColor, maxLines = 1, flexGrow = 1 }),
         }),
     }
     if display.manual == true and running() then
-        table.insert(reasonRow, ui.button({
-            text = noctalia.tr("panel.resume"),
-            variant = "ghost",
-            controlSize = "sm",
-            fontSize = 11,
-            onClick = function()
-                -- In mirrored mode a pick covers every display, so resuming
-                -- does too; separately run displays resume one at a time.
-                send("schedule-follow", nil, if perDisplay() then connector else nil)
-            end,
+        table.insert(text, ui.row({ key = "resume-row" }, {
+            ui.button({
+                key = "resume",
+                text = noctalia.tr("panel.resume"),
+                variant = "outline",
+                controlSize = "sm",
+                fontSize = 11,
+                onClick = function()
+                    -- In mirrored mode a pick covers every display, so resuming
+                    -- does too; separately run displays resume one at a time.
+                    send("schedule-follow", nil, if perDisplay() then connector else nil)
+                end,
+            }),
         }))
-    end
-    local glyph, line, lineColor = playbackLine(display)
-    local titleRow = {
-        ui.label({ text = name, fontSize = 13, fontWeight = "bold", maxLines = 1, flexGrow = 1 }),
-    }
-    if label ~= "" then
-        table.insert(titleRow, ui.label({ text = label, fontSize = 11, color = "on_surface_variant" }))
     end
     return ui.row({
         key = "card-" .. connector,
-        gap = 10,
+        gap = 8,
         align = "center",
-        padding = 8,
+        padding = 6,
         radius = 10,
         fill = CARD_FILL,
-        border = if selected then "primary" else nil,
-        borderWidth = if selected then 1 else nil,
+        border = "primary",
+        borderWidth = if selected then 1 else 0,
         opacity = if stale() then 0.55 else 1,
         -- Choosing a card points the transport at that display.
         onClick = if perDisplay()
@@ -284,52 +298,46 @@ local function displayCard(display, label)
             end
             else nil,
     }, {
-        thumbnail(tostring(display.image or ""), THUMB_WIDTH, THUMB_HEIGHT, 6, "photo"),
-        ui.column({ gap = 1, flexGrow = 1 }, {
-            ui.row({ gap = 6, align = "center" }, titleRow),
-            ui.row({ gap = 4, align = "center" }, reasonRow),
-            ui.row({ gap = 4, align = "center" }, {
-                ui.glyph({ name = glyph, size = 12, color = lineColor }),
-                ui.label({ text = line, fontSize = 11, color = lineColor, maxLines = 1, flexGrow = 1 }),
-            }),
-        }),
+        picture("picture", tostring(display.image or ""), THUMB_WIDTH, THUMB_HEIGHT, "photo"),
+        ui.column({ key = "text", gap = 2, flexGrow = 1 }, text),
     })
 end
 
--- A placeholder card for states that have no display to describe.
-local function messageCard(glyph, title, subtitle)
-    return ui.row({ gap = 10, align = "center", padding = 8, radius = 10, fill = CARD_FILL }, {
-        ui.column({
-            width = THUMB_WIDTH,
-            height = THUMB_HEIGHT,
-            radius = 6,
-            fill = CARD_FILL,
-            align = "center",
-            justify = "center",
-        }, {
-            ui.glyph({ name = glyph, size = 20, color = "on_surface_variant" }),
-        }),
-        ui.column({ gap = 2, flexGrow = 1 }, {
-            ui.label({ text = title, fontSize = 13, fontWeight = "bold", maxLines = 1 }),
-            ui.label({ text = subtitle, fontSize = 11, color = "on_surface_variant", maxLines = 2 }),
+-- A placeholder card while the service starts.
+local function messageCard(key, glyph, title, subtitle)
+    return ui.row({ key = "message-" .. key, gap = 8, align = "center", padding = 6, radius = 10, fill = CARD_FILL }, {
+        picture("picture", "", THUMB_WIDTH, THUMB_HEIGHT, glyph),
+        ui.column({ key = "text", gap = 2, flexGrow = 1 }, {
+            ui.label({ key = "title", text = title, fontSize = 13, fontWeight = "bold", maxLines = 2 }),
+            ui.label({ key = "subtitle", text = subtitle, fontSize = 11, color = "on_surface_variant", maxLines = 2 }),
         }),
     })
 end
 
 local function cards()
     if starting() then
-        return { messageCard("loader", noctalia.tr("panel.card.starting"), noctalia.tr("panel.card.last_stays")) }
+        return {
+            messageCard(
+                "starting",
+                "loader",
+                noctalia.tr("panel.card.starting"),
+                noctalia.tr("panel.card.last_stays")
+            ),
+        }
+    end
+    if not running() and not stale() then
+        -- The banner and the header already say it; a third card would only
+        -- repeat them.
+        return {}
     end
     local list = displays()
-    if not running() and not stale() then
-        return { messageCard("photo-off", noctalia.tr("panel.card.stopped"), noctalia.tr("panel.card.last_stays")) }
-    end
     if #list == 0 then
-        return { messageCard("photo", noctalia.tr("panel.card.nothing"), noctalia.tr("panel.card.nothing_detail")) }
+        return {
+            messageCard("nothing", "photo", noctalia.tr("panel.card.nothing"), noctalia.tr("panel.card.nothing_detail")),
+        }
     end
     local result = {}
-    local mirrored = field("displayMode") ~= "independent"
-    if mirrored then
+    if field("displayMode") ~= "independent" then
         -- One picture on every display: one card for all of them.
         table.insert(result, displayCard(list[1], if #list > 1 then noctalia.tr("panel.scope.all") else ""))
         return result
@@ -351,9 +359,16 @@ local function banner(spec)
         radius = 8,
         fill = BANNER_FILL,
     }, {
-        ui.glyph({ name = spec.glyph, size = 16, color = spec.tone or "on_surface_variant" }),
-        ui.label({ text = spec.message, fontSize = 12, maxLines = 2, flexGrow = 1 }),
-        ui.button({ text = spec.action, controlSize = "sm", variant = "outline", onClick = spec.run }),
+        ui.glyph({ key = "glyph", name = spec.glyph, size = 16, color = spec.tone or "on_surface_variant" }),
+        ui.label({ key = "message", text = spec.message, fontSize = 12, maxLines = 3, flexGrow = 1 }),
+        ui.button({
+            key = "action",
+            text = spec.action,
+            controlSize = "sm",
+            fontSize = 12,
+            variant = "outline",
+            onClick = spec.run,
+        }),
     })
 end
 
@@ -455,10 +470,11 @@ end
 local function scopeRow()
     local buttons = {
         ui.button({
+            key = "scope-all",
             text = noctalia.tr("panel.scope.all"),
             controlSize = "sm",
             selected = scope == "all",
-            flexGrow = 1,
+            flexGrow = 0,
             onClick = function()
                 scope = "all"
                 render()
@@ -468,6 +484,7 @@ local function scopeRow()
     for _, display in ipairs(displays()) do
         local connector = tostring(display.connector or "")
         table.insert(buttons, ui.button({
+            key = "scope-" .. connector,
             text = connector,
             controlSize = "sm",
             selected = scope == connector,
@@ -478,7 +495,7 @@ local function scopeRow()
             end,
         }))
     end
-    return ui.row({ gap = 4 }, buttons)
+    return ui.row({ key = "scope", gap = 4 }, buttons)
 end
 
 -- Playback, shuffle and change-automatically state for the chosen scope.
@@ -498,139 +515,106 @@ local function scopedModes()
     return playback, field("shuffle") == true, field("cycleEnabled") == true
 end
 
+-- An icon button in the transport. A toggle that is on gets the quiet filled
+-- look; only the play button uses the primary color.
+local function transportButton(key, glyph, tooltip, enabled, on, onClick)
+    return ui.button({
+        key = key,
+        glyph = glyph,
+        variant = if on then "default" else "ghost",
+        controlSize = "md",
+        tooltip = tooltip,
+        enabled = enabled,
+        onClick = onClick,
+    })
+end
+
 local function transportRow()
     local live = running()
     local playback, shuffleOn, cycleOn = scopedModes()
-    local play
+    local glyph, tooltip, verb = "player-play", "panel.transport.resume", "play"
     if not live then
-        play = ui.button({
-            glyph = "player-play",
-            variant = "primary",
-            controlSize = "lg",
-            tooltip = noctalia.tr("panel.transport.start"),
-            enabled = not starting(),
-            onClick = function()
-                send("launch", nil)
-            end,
-        })
+        tooltip, verb = "panel.transport.start", "launch"
     elseif playback == "playing" then
-        play = ui.button({
-            glyph = "player-pause",
-            variant = "primary",
-            controlSize = "lg",
-            tooltip = noctalia.tr("panel.transport.pause"),
-            onClick = function()
-                act("pause")
-            end,
-        })
-    else
-        play = ui.button({
-            glyph = "player-play",
-            variant = "primary",
-            controlSize = "lg",
-            -- Explicit play, never toggle: a half-paused pair must not flip
-            -- into its inverse.
-            tooltip = noctalia.tr(if playback == "mixed" then "panel.transport.play_all" else "panel.transport.resume"),
-            onClick = function()
-                act("play")
-            end,
-        })
+        glyph, tooltip, verb = "player-pause", "panel.transport.pause", "pause"
+    elseif playback == "mixed" then
+        -- Explicit play, never toggle: a half-paused pair must not flip into
+        -- its inverse.
+        tooltip = "panel.transport.play_all"
     end
-    return ui.row({ gap = 6, align = "center", justify = "center" }, {
+    return ui.row({ key = "transport", gap = 6, align = "center", justify = "center" }, {
+        transportButton("shuffle", "arrows-shuffle", noctalia.tr("panel.transport.shuffle"), live, shuffleOn, function()
+            act("shuffle", if shuffleOn then "off" else "on")
+        end),
+        transportButton("previous", "player-skip-back", noctalia.tr("panel.transport.previous"), live, false, function()
+            act("previous")
+        end),
         ui.button({
-            glyph = "arrows-shuffle",
-            variant = "ghost",
-            selected = shuffleOn,
-            tooltip = noctalia.tr("panel.transport.shuffle"),
-            enabled = live,
+            key = "play",
+            glyph = glyph,
+            variant = "primary",
+            controlSize = "lg",
+            tooltip = noctalia.tr(tooltip),
+            enabled = live or not starting(),
             onClick = function()
-                act("shuffle", if shuffleOn then "off" else "on")
+                if verb == "launch" then
+                    send("launch", nil)
+                else
+                    act(verb)
+                end
             end,
         }),
-        ui.button({
-            glyph = "player-skip-back",
-            variant = "ghost",
-            tooltip = noctalia.tr("panel.transport.previous"),
-            enabled = live,
-            onClick = function()
-                act("previous")
-            end,
-        }),
-        play,
-        ui.button({
-            glyph = "player-skip-forward",
-            variant = "ghost",
-            tooltip = noctalia.tr("panel.transport.next"),
-            enabled = live,
-            onClick = function()
-                act("next")
-            end,
-        }),
-        ui.button({
-            glyph = "repeat",
-            variant = "ghost",
-            selected = cycleOn,
-            tooltip = noctalia.tr("panel.transport.change_automatically"),
-            enabled = live,
-            onClick = function()
+        transportButton("next", "player-skip-forward", noctalia.tr("panel.transport.next"), live, false, function()
+            act("next")
+        end),
+        transportButton(
+            "cycle",
+            "repeat",
+            noctalia.tr("panel.transport.change_automatically"),
+            live,
+            cycleOn,
+            function()
                 act("cycle", if cycleOn then "off" else "on")
-            end,
-        }),
-        ui.button({
-            glyph = "dots",
-            variant = "ghost",
-            selected = moreOpen,
-            tooltip = noctalia.tr("panel.transport.more"),
-            enabled = live,
-            onClick = function()
-                moreOpen = not moreOpen
-                render()
-            end,
-        }),
+            end
+        ),
+        transportButton("more", "dots", noctalia.tr("panel.transport.more"), live, moreOpen, function()
+            moreOpen = not moreOpen
+            render()
+        end),
     })
 end
 
 -- The ⋯ actions, shown inline: panel context menus open only on right-click.
 local function moreActions()
     local playback = scopedModes()
+    local function item(key, text, glyph, enabled, onClick)
+        return ui.button({
+            key = key,
+            text = text,
+            glyph = glyph,
+            variant = "ghost",
+            controlSize = "sm",
+            contentAlign = "start",
+            enabled = enabled,
+            onClick = onClick,
+        })
+    end
     local items = {
-        ui.button({
-            text = noctalia.tr("panel.more.random"),
-            glyph = "dice",
-            variant = "ghost",
-            controlSize = "sm",
-            contentAlign = "start",
-            onClick = function()
-                act("random")
-            end,
-        }),
-        ui.button({
-            text = noctalia.tr("panel.more.stop"),
-            glyph = "player-stop",
-            variant = "ghost",
-            controlSize = "sm",
-            contentAlign = "start",
-            enabled = playback ~= "stopped",
-            onClick = function()
-                act("stop")
-            end,
-        }),
+        item("random", noctalia.tr("panel.more.random"), "dice", true, function()
+            act("random")
+        end),
+        item("stop", noctalia.tr("panel.more.stop"), "player-stop", playback ~= "stopped", function()
+            act("stop")
+        end),
     }
     if field("cycleSource") == "manual" or field("cycleSource") == "mixed"
         or field("shuffleSource") == "manual" or field("shuffleSource") == "mixed" then
-        table.insert(items, ui.button({
-            text = noctalia.tr("panel.more.app_defaults"),
-            glyph = "restore",
-            variant = "ghost",
-            controlSize = "sm",
-            contentAlign = "start",
-            onClick = function()
-                act("cycle", "default")
-                act("shuffle", "default")
-            end,
-        }))
+        table.insert(items, item("defaults", noctalia.tr("panel.more.app_defaults"), "restore", true, function()
+            act("cycle", "default")
+            act("shuffle", "default")
+        end))
     end
-    return ui.column({ gap = 2 }, items)
+    return ui.column({ key = "more", gap = 2 }, items)
 end
 
 local function playlistRows()
@@ -638,6 +622,7 @@ local function playlistRows()
     local list = playlists()
     if #list == 0 then
         table.insert(rows, ui.label({
+            key = "playlists-empty",
             text = noctalia.tr(if running() then "panel.playlists.empty" else "panel.playlists.unavailable"),
             fontSize = 12,
             color = "on_surface_variant",
@@ -654,31 +639,23 @@ local function playlistRows()
                 table.insert(onScreen, tostring(display.connector or ""))
             end
         end
-        local cover = tostring(playlist.cover or "")
-        local children = {}
-        if cover ~= "" and noctalia.fileExists(cover) then
-            table.insert(children, ui.image({
-                path = cover,
-                width = COVER_SIZE,
-                height = COVER_SIZE,
-                radius = 6,
-                fit = "cover",
-            }))
-        end
-        table.insert(children, ui.button({
-            text = tostring(playlist.name or ""),
-            glyph = if #children == 0 then "playlist" else nil,
-            variant = "ghost",
-            contentAlign = "start",
-            selected = #onScreen > 0,
-            enabled = live,
-            flexGrow = 1,
-            onClick = function()
-                act("playlist-use", id)
-            end,
-        }))
+        local children = {
+            picture("cover", tostring(playlist.cover or ""), COVER_SIZE, COVER_SIZE, "playlist"),
+            ui.button({
+                key = "name",
+                text = tostring(playlist.name or ""),
+                variant = "ghost",
+                contentAlign = "start",
+                enabled = live,
+                flexGrow = 1,
+                onClick = function()
+                    act("playlist-use", id)
+                end,
+            }),
+        }
         if separate and #onScreen > 0 then
             table.insert(children, ui.label({
+                key = "where",
                 text = table.concat(onScreen, ", "),
                 fontSize = 11,
                 color = "primary",
@@ -686,28 +663,40 @@ local function playlistRows()
             }))
         end
         table.insert(children, ui.label({
+            key = "count",
             text = tostring(playlist.entries or 0),
             fontSize = 11,
             color = "on_surface_variant",
         }))
-        table.insert(rows, ui.row({ key = "playlist-" .. id, gap = 8, align = "center" }, children))
+        -- A playlist on screen gets a quiet tint, like a selected list row;
+        -- the fill is always set so a reused row never keeps an old tint.
+        table.insert(rows, ui.row({
+            key = "playlist-" .. id,
+            gap = 8,
+            align = "center",
+            paddingH = 4,
+            radius = 8,
+            fill = if #onScreen > 0 then "primary/0.12" else "surface_variant/0",
+        }, children))
     end
     return rows
 end
 
 local function header()
     local live = running()
-    return ui.row({ gap = 8, align = "center", paddingH = 12, paddingV = 8 }, {
+    return ui.row({ key = "header", gap = 8, align = "center", paddingH = 12, paddingV = 8 }, {
         ui.glyph({
+            key = "glyph",
             name = if live then "library-photo" else "photo-off",
             size = 20,
             color = if live then "primary" else "on_surface_variant",
         }),
-        ui.column({ gap = 1, flexGrow = 1 }, {
-            ui.label({ text = noctalia.tr("panel.title"), fontSize = 14, fontWeight = "bold" }),
-            ui.label({ text = summary(), fontSize = 11, color = "on_surface_variant", maxLines = 1 }),
+        ui.column({ key = "titles", gap = 1, flexGrow = 1 }, {
+            ui.label({ key = "title", text = noctalia.tr("panel.title"), fontSize = 14, fontWeight = "bold" }),
+            ui.label({ key = "summary", text = summary(), fontSize = 11, color = "on_surface_variant", maxLines = 1 }),
         }),
         ui.button({
+            key = "open",
             glyph = "external-link",
             variant = "ghost",
             tooltip = noctalia.tr("panel.open_app"),
@@ -716,6 +705,7 @@ local function header()
             end,
         }),
         ui.button({
+            key = "close",
             glyph = "close",
             variant = "ghost",
             tooltip = noctalia.tr("panel.close"),
@@ -730,6 +720,7 @@ local function footer()
     local links = {}
     for _, link in ipairs(LINKS) do
         table.insert(links, ui.button({
+            key = "link-" .. link.page,
             text = noctalia.tr(link.key),
             variant = "ghost",
             controlSize = "sm",
@@ -740,7 +731,7 @@ local function footer()
             end,
         }))
     end
-    return ui.row({ gap = 2, paddingH = 8, paddingV = 6 }, links)
+    return ui.row({ key = "footer", gap = 2, paddingH = 8, paddingV = 6 }, links)
 end
 
 function render()
@@ -768,6 +759,7 @@ function render()
         table.insert(body, moreActions())
     end
     table.insert(body, ui.label({
+        key = "playlists-title",
         text = noctalia.tr("panel.playlists.title"),
         fontSize = 11,
         fontWeight = "bold",
@@ -779,8 +771,8 @@ function render()
 
     panel.render(ui.column({ flexGrow = 1, gap = 0 }, {
         header(),
-        ui.scroll({ flexGrow = 1, gap = 8, paddingH = 12, paddingV = 4 }, body),
-        ui.separator({}),
+        ui.scroll({ key = "body", flexGrow = 1, gap = 8, paddingH = 10, paddingV = 4 }, body),
+        ui.separator({ key = "rule" }),
         footer(),
     }))
 end
@@ -798,8 +790,9 @@ noctalia.state.watch(STATE_KEY, function(nextState)
     state = nextState
     -- Every successful runtime status publishes MENU_KEY immediately after
     -- STATE_KEY. Let that second watcher render the complete atomic snapshot
-    -- once instead of rebuilding the full playlist list twice.
-    if not running() then
+    -- once instead of rebuilding the full playlist list twice. A stopped or
+    -- stale status publishes STATE_KEY alone, so it renders here.
+    if not running() or stale() then
         render()
     end
 end)

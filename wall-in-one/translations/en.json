@@ -35,7 +35,6 @@
       "problem": "Playback problem",
       "starting": "Starting the wallpaper service…",
       "still_only": "Still only",
-      "stopped": "Wallpaper service isn't running",
       "timing": "{state} · {timing}"
     },
     "close": "Close",

@@ -138,8 +138,10 @@ class ThinClientContract(unittest.TestCase):
             "panel.links.schedule",
             "panel.playlists.empty",
             "panel.playlists.unavailable",
+            "panel.transport.pause",
             "panel.transport.play_all",
             "panel.transport.resume",
+            "panel.transport.start",
             "reason.assignment",
             "reason.default",
             "reason.manual",
@@ -304,7 +306,7 @@ class ThinClientContract(unittest.TestCase):
             ('"settings:log"', "nil"),
         ):
             self.assertIn(f"openApp({deep}, {fallback})", panel)
-        self.assertIn('glyph = "dice"', panel)
+        self.assertIn('"random", noctalia.tr("panel.more.random"), "dice"', panel)
         self.assertIn('act("stop")', panel)
         self.assertIn('act("cycle", "default")', panel)
         # Dropped with the old layout: rotation-mode rows, the stop hint,

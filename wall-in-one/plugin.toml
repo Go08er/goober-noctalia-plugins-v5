@@ -84,8 +84,8 @@ entry = "widget.luau"
   default = "on_surface_variant"
 
 # The app's player bar, unfolded: one card per display, the transport, and
-# the playlists. Noctalia panels have a fixed size, so this fits two display
-# cards, two banners and five playlist rows before the list scrolls.
+# the playlists. Noctalia panels have a fixed size; this one shows a banner,
+# two display cards, the controls and about four playlists before scrolling.
 [[panel]]
 id = "controls"
 entry = "panel.luau"
