@@ -6,6 +6,9 @@ All notable staging changes will be recorded here.
 
 ### Wall-in-One companion 0.2.0
 
+- Require Noctalia 5.2 (plugin API 32). `catalog.toml` gains a
+  `[[plugin.release]]` row so hosts at API 17–31 keep installing 0.1.3. The VM
+  tests now pin Noctalia v5.2.0.
 - Rework the controls panel as the app's player bar, unfolded, now 380×600.
   Each display has a card with its picture, the wallpaper's name and why it
   is playing ("Frog day · from schedule", "your pick"). **Resume schedule**
@@ -20,17 +23,37 @@ All notable staging changes will be recorded here.
 - The transport is now icons: shuffle, previous, play/pause, next and change
   wallpaper automatically. Random and Stop sit under ⋯. Playlists are a list
   with covers when the app sends them, and are chosen by id.
-- Show one banner per condition, each with one action: stopped (Start),
-  failed start (Try again), playback error (Open app), stale status
-  (Refresh), battery (Battery settings) and skipped wallpapers (Review).
-  Footer links open the app's Library, Playlists, Schedule and Displays pages.
+- Add right-click menus. A display's name opens that display's actions. A
+  playlist offers "Play on eDP-1 only" and Open in Wall-in-One. Hovering a
+  card, the header, a banner or a playlist shows what a line can't hold.
+- Keep the wallpaper service up; there is no Start button any more. The
+  companion starts the unit at load and, when it stops, restarts it after 5 s,
+  15 s, 60 s and then every 5 minutes. It never adds to systemd's own
+  restarts, and it allows at most three starts a minute. Exit 78
+  (configuration) and start-limit-hit are retried only every 5 minutes, the
+  latter after `reset-failed`. An absent unit is reported as not installed and
+  a masked one as turned off; neither is started. This replaces 0.1.3's direct
+  fallback on systemd hosts without the unit; executable overrides still run
+  the direct runtime, under the same schedule.
+- Never start the service while the app holds its upgrade or migration locks:
+  the runtime guard, the deployed-upgrade lock and the profile lock. These are
+  read from `/proc/locks` without taking them. `stat` and `awk` are new
+  dependencies.
+- Open the app through `wall-in-one ctl open <page>`, which raises a running
+  app or launches it on that page. Repeated opens while a launch settles show
+  the last page once instead of starting another process.
+- Show one banner per condition, each with one action: a configuration the
+  service can't start with (Open Wall-in-One), a playback error or failed
+  command (Open app), stale status (Refresh), battery (Battery settings), and
+  skipped wallpapers (Review). Footer links open the app's Library,
+  Playlists, Schedule and Displays pages. A failed command no longer marks the
+  runtime stopped.
 - Remove the rotation-mode rows, the stop hint, the permanent Refresh button,
   Plugin settings and the read-only display-assignment text. The panel shows
   no palette or colors.
 - The bar's text is now the wallpaper on screen, as its setting has always
   said, not the playlist. Its tooltip uses the panel's wording.
-- Opening the panel no longer starts a stopped service; **Start** does. The
-  service is still started when the plugin loads.
+- Opening the panel only refreshes it.
 - An open panel now shows a stale status when it happens. Before, it only
   appeared after reopening the panel.
 - Publish the display mode, the display that drives the desktop colors (to
@@ -38,12 +61,13 @@ All notable staging changes will be recorded here.
 - Read the optional Release 2 status fields listed in the README when an app
   sends them. Without them, the panel falls back to the still's file name, the
   still itself, no end time and today's `ctl open` pages.
-- Stay at plugin API 17. Nothing new needs a newer host, so `catalog.toml`
-  needs no `[[plugin.release]]` row for older hosts.
-- Add ten shared runtime-status fixtures. A mock-host matrix runs them
-  through the real service, panel and widget. A VM preview,
-  `vm-preview-companion`, renders each in dark and light against a fake app
-  and proves the Start path never reaches `systemctl`.
+- Split shared code into Luau modules (`lib/status.luau`, `lib/wording.luau`,
+  `lib/keepalive.luau`). `tools/validate.py` follows `require` and checks
+  catalog release rows.
+- Add 13 shared fixtures. A mock-host matrix runs them through the real
+  service, panel and widget. A VM preview, `vm-preview-companion`, renders
+  each in dark and light against a fake app and a fake `systemctl` that
+  never reaches a real user manager.
 
 ## 2026-09-23 — HUE 0.4.1 and Wall-in-One companion 0.1.3
 
