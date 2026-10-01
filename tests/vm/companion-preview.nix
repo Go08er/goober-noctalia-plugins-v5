@@ -1,11 +1,11 @@
 { pkgs, noctaliaPackage, pluginRoot }:
 # Renders the real Wall-in-One controls panel in a disposable NixOS guest
-# against a fake `wall-in-one` that answers from the shared fixtures in
-# wall-in-one/tests/companion_fixtures.py. One PNG per fixture, dark and
-# light. Nothing here can reach the host's systemd user manager, session bus,
-# Noctalia configuration or Wall-in-One profile: it all runs inside QEMU, the
-# plugin's executable override points at the fake, and a `systemctl` tripwire
-# records any attempt to use the guest's own.
+# against a fake `wall-in-one` and a fake `systemctl` that answer from the
+# shared fixtures in wall-in-one/tests/companion_fixtures.py. One PNG per
+# fixture, dark and light. Nothing here can reach the host's systemd user
+# manager, session bus, Noctalia configuration or Wall-in-One profile: it all
+# runs inside QEMU, and the shell's `systemctl` is the fake, which simulates
+# the unit, logs every call and never executes the guest's real one.
 let
   inherit (pkgs) lib;
   testUser = "vmtester";
@@ -91,12 +91,33 @@ let
   };
   fakeWall = pkgs.symlinkJoin { name = "fake-wall-in-one"; paths = [ fakeApp fakeRuntime ]; };
 
-  # First on the shell's PATH: any `systemctl` the plugin ran would land here
-  # instead of a real user manager.
-  tripwire = pkgs.writeShellScriptBin "systemctl" ''
-    printf '%s\n' "$*" >> ${exchange}/systemctl-tripwire.log
-    exit 1
-  '';
+  # First on the shell's PATH, in place of any real user manager: answers
+  # `show`, `start` and `reset-failed` for wall-in-one.service from the
+  # current fixture, logs every call, and refuses anything else.
+  fakeSystemctl = pkgs.writeShellApplication {
+    name = "systemctl";
+    runtimeInputs = [ pkgs.coreutils pkgs.jq ];
+    text = ''
+      fixture="$(cat ${exchange}/fixture 2>/dev/null || printf mirrored)"
+      printf '%s | systemctl %s\n' "$fixture" "$*" >> ${exchange}/calls.log
+      case "$*" in
+        "--user show wall-in-one.service "*)
+          cat "${fixtures}/$fixture.unit"
+          ;;
+        "--user start wall-in-one.service")
+          code="$(jq -r '.start.exit // 0' "${fixtures}/$fixture.json")"
+          jq -r '.start.stderr // empty' "${fixtures}/$fixture.json" >&2
+          exit "$code"
+          ;;
+        "--user reset-failed wall-in-one.service")
+          ;;
+        *)
+          printf '%s | UNEXPECTED systemctl %s\n' "$fixture" "$*" >> ${exchange}/calls.log
+          exit 1
+          ;;
+      esac
+    '';
+  };
 
   config = pkgs.writeText "wio-preview-noctalia.toml" ''
     [shell]
@@ -110,8 +131,8 @@ let
     auto_update = "none"
     source = []
 
+    # No executable override: the packaged-unit path, as installed.
     [plugin_settings."goober/wall-in-one"]
-    binary_path = "${fakeWall}/bin/wall-in-one"
     refresh_interval_seconds = 5
 
     [widget.wall]
@@ -128,7 +149,7 @@ let
 
   runner = pkgs.writeShellApplication {
     name = "wio-preview-run";
-    runtimeInputs = [ tripwire ] ++ [ pkgs.bash pkgs.coreutils pkgs.git pkgs.jq ];
+    runtimeInputs = [ fakeSystemctl fakeWall ] ++ [ pkgs.bash pkgs.coreutils pkgs.gawk pkgs.git pkgs.jq ];
     text = ''
       command -v systemctl > ${exchange}/systemctl-resolves-to
       mkdir -p "${guestRoot}" "${stateRoot}/state/noctalia" "${stateRoot}/data/noctalia"
@@ -266,8 +287,8 @@ pkgs.testers.runNixOSTest {
     machine.wait_until_succeeds("test -f ${guestRoot}/wall-in-one/plugin.toml")
     machine.succeed("runuser -u ${testUser} -- env -i " + clean + " ${lib.getExe noctaliaPackage} plugins lint ${guestRoot}/wall-in-one")
 
-    # The shell's `systemctl` is the tripwire, not the guest's real one.
-    assert machine.succeed("cat ${exchange}/systemctl-resolves-to").strip() == "${tripwire}/bin/systemctl"
+    # The shell's `systemctl` is the fake, never the guest's real one.
+    assert machine.succeed("cat ${exchange}/systemctl-resolves-to").strip() == "${fakeSystemctl}/bin/systemctl"
 
     # Enable against a healthy fixture, so loading the plugin never starts
     # anything: the startup probe finds a runtime already answering.
@@ -298,21 +319,48 @@ pkgs.testers.runNixOSTest {
     assert panel_output is not None, "the panel is on neither output"
 
     order = machine.succeed("cat ${fixtures}/order").split()
-    assert len(order) == 10, order
+    assert len(order) == 13, order
+    # Where the plugin looks for the app's locks, from the session's own
+    # environment (HOME=/home/${testUser}, no XDG_STATE_HOME).
+    lock_paths = {
+        "runtime-guard": "${runtimeRoot}/wall-in-one-runtime.sock.lock",
+        "deployed-upgrade": "/home/${testUser}/.local/state/wall-in-one/.deployed-upgrade-v1.json.mutation.lock",
+        "profile": "/home/${testUser}/.local/state/wall-in-one/.legacy-migration-v1.json.mutation.lock",
+    }
+
+    def count_since(mark, needle):
+        return sum(1 for line in calls_since(mark) if needle in line)
+
     captured = []
-    launch_mark = None
+    windows = {}
     for index, name in enumerate(order, start=1):
+        detail = json.loads(machine.succeed(f"cat ${fixtures}/{name}.json"))
+        target = detail.get("settle") or {}
+        if detail.get("lock"):
+            # Another process holds the lock, as the app's upgrade would.
+            path = lock_paths[detail["lock"]]
+            script = f"mkdir -p $(dirname {shlex.quote(path)}) && (flock -x {shlex.quote(path)} sleep 600 >/dev/null 2>&1 &)"
+            machine.succeed("runuser -u ${testUser} -- sh -c " + shlex.quote(script))
+            machine.wait_until_succeeds("grep -q FLOCK /proc/locks")
         set_fixture(name)
         mark = call_count()
         msg("plugin ${serviceId} all refresh")
         wait_for_call(mark, f"{name} | ctl status")
-        detail = json.loads(machine.succeed(f"cat ${fixtures}/{name}.json"))
-        if detail.get("launch"):
-            # Start, as the panel's Start button sends it. Every step must
-            # reach the fakes, never systemctl.
-            launch_mark = call_count()
+        if target:
+            # Look now, rather than wait out a backoff left from the last
+            # fixture; this is the service's own explicit-launch path.
             msg("plugin ${serviceId} all launch")
-            wait_for_call(launch_mark, f"{name} | service --wait-for-config")
+            wait_for_call(mark, f"{name} | systemctl --user show")
+            if target.get("starts"):
+                wait_for_call(mark, f"{name} | systemctl --user start")
+                # The failed start is followed by a fresh look at the unit.
+                machine.wait_until_succeeds(
+                    f"test $(tail -n +{mark + 1} ${exchange}/calls.log | grep -cF {shlex.quote(name + ' | systemctl --user show')}) -ge 2",
+                    timeout=30,
+                )
+            if detail.get("lock"):
+                # Several of the 5-second lock checks pass without a start.
+                machine.sleep(20)
         machine.sleep(2)
         assert json.loads(msg("status"))["activePanelId"] == "${panelId}", f"{name}: the panel closed"
         for mode in ("dark", "light"):
@@ -326,27 +374,48 @@ pkgs.testers.runNixOSTest {
             machine.copy_from_machine(full, "full")
             captured.append({"fixture": name, "title": detail["title"], "mode": mode, "png": pathlib.Path(shot).name})
         set_mode("dark")
+        windows[name] = (mark, call_count())
+    # Released only now: a lock check running between fixtures must not
+    # find it free and start the unit under the next fixture's name.
+    # By process name: a -f pattern would also match this very shell. flock
+    # runs `sleep` with the locked descriptor, so both go.
+    machine.succeed("pkill -x flock || true; pkill -f '^sleep 600$' || true")
 
-    # Proof that the start path stayed on the fakes.
-    assert launch_mark is not None, "no fixture pressed Start"
+    # Proof that nothing reached a real user manager, and that starts happened
+    # only where they belong.
     calls = machine.succeed("cat ${exchange}/calls.log").splitlines()
-    before, after = calls[:launch_mark], calls[launch_mark:]
-    assert not any("--service-startup-prepare" in line or "--wait-for-config" in line for line in before), \
-        "the runtime was started before Start was pressed"
-    for step in ("| --service-startup-prepare", "| service --check-config", "| service --wait-for-config"):
-        assert any(step in line for line in after), f"Start did not run the fake {step}"
-    tripwire = machine.succeed("cat ${exchange}/systemctl-tripwire.log 2>/dev/null || true")
-    assert "wall-in-one" not in tripwire, f"the plugin ran systemctl: {tripwire!r}"
+    assert not any("UNEXPECTED" in line for line in calls), [line for line in calls if "UNEXPECTED" in line]
+    allowed = (
+        "systemctl --user show wall-in-one.service ",
+        "systemctl --user start wall-in-one.service",
+        "systemctl --user reset-failed wall-in-one.service",
+    )
+    for line in calls:
+        command_line = line.split(" | ", 1)[1]
+        if command_line.startswith("systemctl"):
+            assert command_line.startswith(allowed), f"unexpected systemctl call: {line}"
+
+    def window(name, needle):
+        start, end = windows[name]
+        return [line for line in calls[start:end] if line.startswith(name + " | ") and needle in line]
+
+    for name in order:
+        starts = window(name, "systemctl --user start")
+        expected = (json.loads(machine.succeed(f"cat ${fixtures}/{name}.json")).get("settle") or {}).get("starts", 0)
+        assert len(starts) == expected, f"{name}: {len(starts)} starts, expected {expected}"
+    assert window("updating", "systemctl --user show"), "the upgrade fixture never inspected the unit"
+    # The packaged unit owns its own preflight: no direct runtime ever ran.
+    assert not any("--wait-for-config" in line or "--service-startup-prepare" in line for line in calls)
 
     (out / "calls.log").write_text("\n".join(calls) + "\n")
-    (out / "systemctl-tripwire.log").write_text(tripwire)
     (out / "preview.json").write_text(json.dumps({
         "panel": "${panelId}",
         "host": "${noctaliaPackage.name}",
         "output": panel_output,
         "fake_executable": "${fakeWall}/bin/wall-in-one",
-        "systemctl_on_path": "${tripwire}/bin/systemctl",
+        "systemctl_on_path": "${fakeSystemctl}/bin/systemctl",
         "screenshots": captured,
+        "starts": {name: len(window(name, "systemctl --user start")) for name in order},
     }, indent=2) + "\n")
 
     logs = machine.succeed(journal)
