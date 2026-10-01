@@ -4,6 +4,10 @@
     "icon_only": "Icon only",
     "on_hover": "Show the wallpaper name on hover"
   },
+  "names": {
+    "more": "{first} and {count} more",
+    "pair": "{first} and {second}"
+  },
   "panel": {
     "displays": {
       "edit": "Edit display assignments",

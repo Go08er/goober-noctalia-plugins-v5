@@ -9,7 +9,8 @@ local STATE_KEY = "wall_in_one_state"
 local MENU_KEY = "wall_in_one_menu"
 local COMMAND_KEY = "wall_in_one_command"
 local READY_KEY = "wall_in_one_ready"
--- 4: a command may name one display connector.
+-- 4: per-display entries are normalized for presentation, and a command may
+-- name one display connector.
 local PROTOCOL = 4
 local STATUS_VERSION = 2
 -- wall_in_one.control.client.EXIT_NOT_RUNNING
@@ -151,6 +152,19 @@ local function asString(value)
     return if type(value) == "string" then value else ""
 end
 
+-- The wallpaper's name until the app publishes `entry_name`: the still's file
+-- name without its extension or the app's `-still` pairing suffix. A still
+-- the app generated for a video is named by a hash, which is no name at all.
+local function fileStem(path)
+    local name = string.match(path, "([^/]+)/*$") or path
+    local stem = string.match(name, "^(.+)%.[^.]*$") or name
+    stem = string.match(stem, "^(.+)%-still$") or stem
+    if string.match(stem, "^video%-%x+$") ~= nil then
+        return ""
+    end
+    return stem
+end
+
 -- The connector whose wallpaper drives the desktop colors, if the runtime
 -- names one. Used only for ordering; no color information is published.
 local function colorsConnector(snapshot)
@@ -173,16 +187,151 @@ local function stringList(value)
     return result
 end
 
-local function publishMenu(snapshot, errorMessage)
+local PLAYBACK_STATES = { playing = true, paused = true, stopped = true }
+local ROUTES = { manual = true, schedule = true, assignment = true, default = true }
+
+-- One connected display, reduced to what the panel and widget present. The
+-- Release 2 fields (`entry_name`, `thumbnail`, `until`, `next_change_in_s`)
+-- are optional; without them the name is the still's file stem, the picture
+-- is the still itself, and no end time or countdown is shown.
+local function normalizeDisplay(raw)
+    local still = asString(raw.still)
+    local name = asString(raw.entry_name)
+    if name == "" and still ~= "" then
+        name = fileStem(still)
+    end
+    local thumbnail = asString(raw.thumbnail)
+    local manual = raw.manual_override == true
+    local route = asString(raw.route_source)
+    if manual then
+        route = "manual"
+    elseif ROUTES[route] ~= true then
+        -- Never guess "from schedule" for a route the runtime did not name.
+        route = ""
+    end
+    local playback = asString(raw.playback_state)
+    if PLAYBACK_STATES[playback] ~= true then
+        playback = if raw.stopped == true
+            then "stopped"
+            elseif raw.paused == true
+            then "paused"
+            else "playing"
+    end
+    local nextChange = tonumber(raw.next_change_in_s)
+    return {
+        connector = asString(raw.connector),
+        name = name,
+        image = if thumbnail ~= "" then thumbnail else still,
+        entryId = asString(raw.entry_id),
+        playlistId = asString(raw.playlist_id),
+        playlist = asString(raw.playlist),
+        route = route,
+        manual = manual,
+        -- `until` is a Luau keyword, hence the different published name.
+        untilTime = asString(raw["until"]),
+        nextChangeIn = if nextChange ~= nil and nextChange >= 0 then math.floor(nextChange) else nil,
+        playbackState = playback,
+        shuffle = raw.shuffle == true,
+        cycleEnabled = raw.cycle_enabled == true,
+        error = asString(raw.last_error),
+        rendererFailed = raw.renderer_failed == true,
+        skipped = raw.entry_taboo == true,
+    }
+end
+
+-- Connected displays, the colors display first. A runtime without per-display
+-- routes still reports one summary, which becomes a single display entry.
+local function normalizeDisplays(snapshot)
+    local result = {}
+    if type(snapshot.displays) == "table" then
+        for _, raw in ipairs(snapshot.displays) do
+            if type(raw) == "table" and raw.connected ~= false then
+                table.insert(result, normalizeDisplay(raw))
+            end
+        end
+    end
+    if #result == 0 and snapshot.status_version ~= nil then
+        table.insert(result, normalizeDisplay({
+            still = snapshot.still,
+            entry_id = snapshot.entry_id,
+            playlist_id = snapshot.playlist_id,
+            playlist = snapshot.playlist,
+            route_source = if snapshot.source == "manual" or snapshot.source == "schedule"
+                then snapshot.source
+                else nil,
+            manual_override = snapshot.source == "manual",
+            playback_state = snapshot.playback_state,
+            paused = snapshot.paused,
+            stopped = snapshot.stopped,
+            shuffle = snapshot.shuffle,
+            cycle_enabled = snapshot.cycle_enabled,
+            last_error = snapshot.last_error,
+            renderer_failed = snapshot.renderer_failed,
+            entry_taboo = snapshot.entry_taboo,
+        }))
+    end
+    local colors = colorsConnector(snapshot)
+    if colors ~= "" then
+        for index, display in ipairs(result) do
+            if display.connector == colors and index > 1 then
+                table.remove(result, index)
+                table.insert(result, 1, display)
+                break
+            end
+        end
+    end
+    return result
+end
+
+local function normalizePlaylists(snapshot)
+    local result = {}
+    if type(snapshot.playlists) ~= "table" then
+        return result
+    end
+    for _, raw in ipairs(snapshot.playlists) do
+        if type(raw) == "table" then
+            local covers = if type(raw.cover_thumbnails) == "table" then raw.cover_thumbnails else {}
+            table.insert(result, {
+                id = asString(raw.id),
+                name = asString(raw.name),
+                entries = math.max(0, math.floor(tonumber(raw.entries) or 0)),
+                active = raw.active == true,
+                cover = asString(covers[1]),
+            })
+        end
+    end
+    return result
+end
+
+-- "Lily pond", "Lily pond and Rainy window", "Lily pond and 2 more".
+local function showingText(displays, fallback)
+    local names, seen = {}, {}
+    for _, display in ipairs(displays) do
+        if display.name ~= "" and seen[display.name] ~= true then
+            seen[display.name] = true
+            table.insert(names, display.name)
+        end
+    end
+    if #names == 0 then
+        return fallback
+    elseif #names == 1 then
+        return names[1]
+    elseif #names == 2 then
+        return noctalia.tr("names.pair", { first = names[1], second = names[2] })
+    end
+    return noctalia.tr("names.more", { first = names[1], count = #names - 1 })
+end
+
+local function publishMenu(snapshot, errorMessage, displays)
     menuSequence += 1
     local source = if type(snapshot) == "table" then snapshot else {}
     noctalia.state.set(MENU_KEY, {
         protocol = PROTOCOL,
         sequence = menuSequence,
-        playlists = if type(source.playlists) == "table" then source.playlists else {},
-        schedule = if type(source.schedule) == "table" then source.schedule else {},
-        schedules = if type(source.schedules) == "table" then source.schedules else {},
-        displays = if type(source.displays) == "table" then source.displays else {},
+        -- When the snapshot was read, so a countdown can age between polls.
+        observedAt = os.time(),
+        playlists = normalizePlaylists(source),
+        displays = displays or {},
         error = tostring(errorMessage or ""),
     })
 end
@@ -268,13 +417,15 @@ local function publishStatus(line)
     end
 
     local playlist = tostring(snapshot.playlist or "")
+    local displays = normalizeDisplays(snapshot)
     local skipped = (if type(snapshot.taboo_entries) == "table" then #snapshot.taboo_entries else 0)
         + math.max(0, math.floor(tonumber(snapshot.taboo_entries_omitted) or 0))
     lastLogged = ""
     publish({
         running = true,
         launching = false,
-        showing = playlist,
+        -- The bar's text: what is on screen, not which playlist it came from.
+        showing = showingText(displays, playlist),
         playlist = playlist,
         source = tostring(snapshot.source or ""),
         entryId = tostring(snapshot.entry_id or ""),
@@ -302,7 +453,7 @@ local function publishStatus(line)
         runtimeError = tostring(snapshot.last_error or ""),
         error = "",
     })
-    publishMenu(snapshot, "")
+    publishMenu(snapshot, "", displays)
 
     -- The packaged systemd timer owns this hand-off normally. Direct runtime
     -- fallback installations have no timer, so consume only visible

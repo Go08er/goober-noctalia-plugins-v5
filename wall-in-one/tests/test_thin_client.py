@@ -494,9 +494,11 @@ class ThinClientContract(unittest.TestCase):
             local menu = states[MENU_KEY]
             assert(#menu.playlists == 2 and menu.playlists[1].name == "Day set")
             assert(menu.playlists[1].active == true and menu.playlists[1].entries == 4)
-            assert(menu.schedule.following == true and menu.schedule.playlist == "Day set")
-            assert(menu.schedules[1].id == "r1" and menu.schedules[1].in_force == true)
+            assert(menu.playlists[1].id == "day" and menu.playlists[1].cover == "")
+            assert(menu.schedule == nil and menu.schedules == nil, "the panel no longer reads rule inventory")
             assert(menu.displays[1].connector == "eDP-1" and menu.displays[1].playlist == "Day set")
+            -- The bar shows the wallpaper: the still's name, not the playlist.
+            assert(menu.displays[1].name == "morning" and states[STATE_KEY].showing == "morning")
             assert(#calls == 3, "status inventory unexpectedly triggered another control call")
 
             -- A session-only health record schedules one serialized durable
@@ -935,6 +937,78 @@ class ThinClientContract(unittest.TestCase):
             complete({timedOut=false, exitCode=0})
             complete(healthy)
             assert(calls[#calls].command == quotedBinary .. " ctl on 'eDP-2' pause", "replay lost its display")
+        """)
+
+    def test_display_entries_are_normalized_for_presentation(self) -> None:
+        self.run_service_case(r"""
+            noctalia.tr = function(key, subst)
+                if key == "names.pair" then return subst.first .. " and " .. subst.second end
+                if key == "names.more" then return subst.first .. " and " .. subst.count .. " more" end
+                return key
+            end
+            fixtureStatus.display_mode = "independent"
+            fixtureStatus.theme_source = { configured = "eDP-1", effective = "eDP-2" }
+            fixtureStatus.displays = {
+                {
+                    connector = "eDP-1", connected = true, still = "/w/lily-pond-still.png",
+                    playlist_id = "day", playlist = "Day set", route_source = "schedule",
+                    manual_override = false, playback_state = "playing", cycle_enabled = true,
+                },
+                {
+                    connector = "eDP-2", connected = true, still = "/w/rainy.png",
+                    playlist_id = "night", playlist = "Night", route_source = "assignment",
+                    manual_override = true, playback_state = "weird", paused = true,
+                    entry_name = "Rainy window", thumbnail = "/t/rainy.png",
+                    ["until"] = "07:00", next_change_in_s = 90.6, last_error = "boom", renderer_failed = true,
+                },
+                { connector = "HDMI-A-1", connected = false, still = "/w/away.png" },
+            }
+            complete(healthy)
+            local menu = states[MENU_KEY]
+            assert(#menu.displays == 2, "a disconnected display is not shown")
+            assert(menu.displays[1].connector == "eDP-2", "the colors display comes first")
+            local picked, scheduled = menu.displays[1], menu.displays[2]
+            -- Release 2 fields win when present.
+            assert(picked.name == "Rainy window" and picked.image == "/t/rainy.png")
+            assert(picked.untilTime == "07:00" and picked.nextChangeIn == 90)
+            assert(picked.route == "manual" and picked.manual and picked.playbackState == "paused")
+            assert(picked.error == "boom" and picked.rendererFailed)
+            -- Without them: the still's stem minus `-still`, the still, no times.
+            assert(scheduled.name == "lily-pond" and scheduled.image == "/w/lily-pond-still.png")
+            assert(scheduled.untilTime == "" and scheduled.nextChangeIn == nil and scheduled.route == "schedule")
+            assert(states[STATE_KEY].showing == "Rainy window and lily-pond")
+
+            -- A hash-named generated still is no name; an unknown route is
+            -- not guessed to be the schedule.
+            fixtureStatus.displays = {
+                { connector = "eDP-1", still = "/w/video-0123456789abcdef01234567.png", playlist = "Day set", route_source = "later" },
+            }
+            update()
+            complete(healthy)
+            assert(states[MENU_KEY].displays[1].name == "" and states[MENU_KEY].displays[1].route == "")
+            assert(states[STATE_KEY].showing == "Day set", "the bar falls back to the playlist name")
+
+            fixtureStatus.displays = {
+                { connector = "A", still = "/w/one.png" },
+                { connector = "B", still = "/w/two.jpg" },
+                { connector = "C", still = "/w/three.webp" },
+                { connector = "D", still = "/w/one.png" },
+            }
+            update()
+            complete(healthy)
+            assert(states[STATE_KEY].showing == "one and 2 more", states[STATE_KEY].showing)
+
+            -- A runtime that reports no displays still has one summary entry.
+            fixtureStatus.displays = {}
+            fixtureStatus.source = "manual"
+            update()
+            complete(healthy)
+            local only = states[MENU_KEY].displays[1]
+            assert(#states[MENU_KEY].displays == 1 and only.name == "morning" and only.route == "manual")
+            fixtureStatus.source = "mixed"
+            update()
+            complete(healthy)
+            assert(states[MENU_KEY].displays[1].route == "", "mixed is never reported as the schedule")
         """)
 
     def test_rendered_control_errors_and_battery_restrictions(self) -> None:
