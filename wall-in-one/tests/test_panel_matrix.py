@@ -1,0 +1,652 @@
+"""Fixture matrix: the real service, panel and widget in one mock host chain.
+
+For every fixture in `companion_fixtures.py`, `service.luau` decodes the
+runtime status and publishes shared state exactly as it would in Noctalia.
+That published state is then fed to `panel.luau` and `widget.luau`, whose
+rendered trees are checked for the owner's wording and whose buttons are
+pressed to check the commands they send. Nothing runs outside the Luau
+process; there are no sockets, services or desktop sessions.
+
+Set WIO_PANEL_DUMP=<dir> to also write each rendered panel as an indented
+text tree (structure and copy, no pixels).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+from typing import Any
+
+import companion_fixtures
+
+ROOT = Path(__file__).resolve().parents[1]
+MEDIA = "/fixture-media"
+# Pictures the mock host reports as present: two card thumbnails and one
+# playlist cover. Every other path takes the glyph fallback.
+EXISTING = [
+    f"{MEDIA}/thumbs/lily-pond.png",
+    f"{MEDIA}/thumbs/rainy-window.png",
+    f"{MEDIA}/lily-pond-still.png",
+]
+
+
+def read(name: str) -> str:
+    return (ROOT / name).read_text(encoding="utf-8")
+
+
+def to_luau(value: Any) -> str:
+    """A JSON value as a Luau constructor. JSON null becomes an absent key."""
+    if value is None:
+        return "nil"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, list):
+        return "{" + ", ".join(to_luau(item) for item in value) + "}"
+    if isinstance(value, dict):
+        fields = [f"[{json.dumps(key)}] = {to_luau(item)}" for key, item in value.items() if item is not None]
+        return "{" + ", ".join(fields) + "}"
+    raise TypeError(type(value))
+
+
+def flatten(value: dict[str, Any], prefix: str = "") -> dict[str, str]:
+    flat: dict[str, str] = {}
+    for key, child in value.items():
+        dotted = f"{prefix}.{key}" if prefix else key
+        if isinstance(child, dict):
+            flat.update(flatten(child, dotted))
+        else:
+            flat[dotted] = child
+    return flat
+
+
+SERIALIZE = r"""
+local function serialize(value)
+    local kind = type(value)
+    if kind == "table" then
+        local parts, count = {}, #value
+        for index = 1, count do
+            table.insert(parts, serialize(value[index]))
+        end
+        local keys = {}
+        for key in pairs(value) do
+            if not (type(key) == "number" and key >= 1 and key <= count and key % 1 == 0) then
+                table.insert(keys, key)
+            end
+        end
+        table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+        for _, key in ipairs(keys) do
+            table.insert(parts, "[" .. serialize(key) .. "] = " .. serialize(value[key]))
+        end
+        return "{" .. table.concat(parts, ", ") .. "}"
+    elseif kind == "string" then
+        return string.format("%q", value)
+    elseif kind == "number" or kind == "boolean" then
+        return tostring(value)
+    end
+    return "nil"
+end
+"""
+
+# Translates with the real English strings and fails on a missing key or an
+# unfilled placeholder, so the assertions below read like the panel does.
+TRANSLATE = r"""
+local function translate(key, subst)
+    local text = TRANSLATIONS[key]
+    assert(text ~= nil, "missing translation " .. tostring(key))
+    for name, value in pairs(subst or {}) do
+        text = string.gsub(text, "{" .. name .. "}", function() return tostring(value) end)
+    end
+    assert(string.find(text, "{[%a_]+}") == nil, "unfilled placeholder in " .. key .. ": " .. text)
+    return text
+end
+"""
+
+SERVICE_HOST = r"""
+local calls, intervals, logs, watchers = {}, {}, {}, {}
+local states = {}
+local now = 100
+local configuredBinary = "/fake/bin/wall-in-one"
+local configuredRuntime = "/fake/bin/wall-in-one-service"
+local systemctlAvailable = false
+local fixtureStatus = nil
+local os = { time = function() return now end }
+local noctalia = {
+    getConfig = function(key)
+        if key == "binary_path" then return configuredBinary end
+        if key == "refresh_interval_seconds" then return 15 end
+        return nil
+    end,
+    string = { trim = function(value) return string.match(tostring(value), "^%s*(.-)%s*$") end },
+    expandPath = function(path) return path end,
+    fileExists = function(path) return path == configuredBinary or path == configuredRuntime end,
+    commandExists = function(name)
+        if name == "systemctl" then return systemctlAvailable end
+        return false
+    end,
+    json = {
+        decode = function(raw)
+            if raw == "RUNTIME_STATUS" then return fixtureStatus end
+            return nil, "fixture rejected malformed JSON"
+        end,
+    },
+    setUpdateInterval = function(value) table.insert(intervals, value) end,
+    runAsync = function(command, callback, timeout)
+        table.insert(calls, { command = command, callback = callback, timeout = timeout })
+        return true
+    end,
+    tr = translate,
+    log = function(message) table.insert(logs, message) end,
+    state = {
+        get = function(key) return states[key] end,
+        set = function(key, value)
+            states[key] = value
+            if watchers[key] ~= nil then watchers[key](value) end
+        end,
+        watch = function(key, callback) watchers[key] = callback end,
+    },
+}
+"""
+
+SERVICE_RUN = r"""
+local function complete(result)
+    local call = calls[#calls]
+    assert(type(call.callback) == "function", "no pending callback for " .. call.command)
+    call.callback(result)
+end
+local healthy = { timedOut = false, exitCode = 0, stdout = "RUNTIME_STATUS", stderr = "" }
+-- Loading the plugin probes a healthy runtime, so nothing is launched.
+fixtureStatus = BEFORE_STATUS
+complete(healthy)
+assert(states[STATE_KEY].running == true)
+fixtureStatus = FIXTURE_STATUS or BEFORE_STATUS
+update()
+complete({ timedOut = false, exitCode = EXIT, stdout = if EXIT == 0 then "RUNTIME_STATUS" else "", stderr = STDERR })
+if LAUNCH then
+    -- What the panel's Start sends. The executable override must keep the
+    -- whole start on the configured (fake) binaries even with systemctl
+    -- present, never the user's systemd session.
+    systemctlAvailable = true
+    watchers[COMMAND_KEY]({ verb = "launch", sequence = 1 })
+    complete({ timedOut = false, exitCode = 0, stdout = "", stderr = "" })
+    complete({ timedOut = false, exitCode = 0, stdout = "", stderr = "" })
+    complete({ timedOut = false, exitCode = 3, stdout = "", stderr = "" })
+end
+"""
+
+PANEL_HOST = r"""
+local states = { wall_in_one_state = STATE, wall_in_one_menu = MENU }
+local commands, watches = {}, {}
+local tree, closed = nil, 0
+local existing = {}
+for _, path in ipairs(EXISTING) do existing[path] = true end
+local os = { time = function() return MENU.observedAt or 0 end }
+local noctalia = {
+    tr = translate,
+    getConfig = function(key)
+        if key == "color" then return "on_surface" end
+        if key == "stopped_color" then return "on_surface_variant" end
+        if key == "display_mode" then return "always" end
+        return nil
+    end,
+    fileExists = function(path) return existing[path] == true end,
+    setUpdateInterval = function(_value) end,
+    state = {
+        get = function(key) return states[key] end,
+        set = function(key, value)
+            states[key] = value
+            if key == "wall_in_one_command" then table.insert(commands, value) end
+            if watches[key] ~= nil then watches[key](value) end
+        end,
+        watch = function(key, callback) watches[key] = callback end,
+    },
+}
+local ui = setmetatable({}, { __index = function(_table, kind)
+    return function(props, children) return { kind = kind, props = props or {}, children = children or {} } end
+end })
+local panel = {
+    render = function(value) tree = value end,
+    close = function() closed += 1 end,
+}
+local barText, barTooltip = "", ""
+local barWidget = setmetatable({
+    setText = function(value) barText = value end,
+    setTooltip = function(value) barTooltip = value end,
+}, { __index = function() return function() end end })
+
+local function walk(node, visit)
+    if type(node) ~= "table" then return end
+    visit(node)
+    for _, child in ipairs(node.children or {}) do walk(child, visit) end
+end
+local function all(predicate)
+    local found = {}
+    walk(tree, function(node) if predicate(node) then table.insert(found, node) end end)
+    return found
+end
+local function one(predicate, what)
+    local found = all(predicate)
+    assert(#found >= 1, "not rendered: " .. what)
+    return found[1]
+end
+local function hasText(text)
+    return #all(function(node) return node.props.text == text end) > 0
+end
+local function anyTextContains(fragment)
+    return #all(function(node)
+        return type(node.props.text) == "string" and string.find(node.props.text, fragment, 1, true) ~= nil
+    end) > 0
+end
+local function button(text)
+    return one(function(node) return node.kind == "button" and node.props.text == text end, "button " .. text)
+end
+local function tooltip(text)
+    return one(function(node) return node.kind == "button" and node.props.tooltip == text end, "tooltip " .. text)
+end
+local function keyed(key)
+    return one(function(node) return node.props.key == key end, "key " .. key)
+end
+local function click(node)
+    assert(node.props.enabled ~= false, "clicked a disabled control")
+    assert(type(node.props.onClick) == "function", "control has no click closure")
+    node.props.onClick()
+end
+local function last()
+    return commands[#commands]
+end
+local function sent(verb, argument, connector)
+    local command = last()
+    assert(command ~= nil, "nothing was sent")
+    assert(command.verb == verb, "sent " .. tostring(command.verb) .. ", expected " .. verb)
+    assert(command.argument == argument, "argument " .. tostring(command.argument) .. ", expected " .. tostring(argument))
+    assert(command.connector == connector,
+        "connector " .. tostring(command.connector) .. ", expected " .. tostring(connector))
+end
+local function dump(node, depth)
+    depth = depth or 0
+    local parts = { string.rep("  ", depth) .. node.kind }
+    for _, name in ipairs({ "key", "text", "tooltip", "name", "path", "selected", "enabled", "opacity", "variant" }) do
+        local value = node.props[name]
+        if value ~= nil and type(value) ~= "function" then
+            table.insert(parts, name .. "=" .. string.format("%q", tostring(value)))
+        end
+    end
+    local lines = { table.concat(parts, " ") }
+    for _, child in ipairs(node.children or {}) do
+        table.insert(lines, dump(child, depth + 1))
+    end
+    return table.concat(lines, "\n")
+end
+"""
+
+PANEL_OPEN = r"""
+onOpen(nil)
+assert(#commands == 1, "opening sent more than one command")
+sent("status", nil, nil)
+assert(not anyTextContains("following schedule"), "panel guessed a schedule source")
+"""
+
+# Per-fixture checks on the service's published state (Luau, after
+# SERVICE_RUN; `states`, `calls` and STATE_KEY/MENU_KEY are in scope).
+SERVICE_CHECKS: dict[str, str] = {
+    "two-outputs": r"""
+        local state, menu = states[STATE_KEY], states[MENU_KEY]
+        assert(state.displayMode == "independent" and state.colorsDisplay == "eDP-1")
+        assert(state.skippedCount == 0 and state.showing == "Lily pond and Rainy window")
+        assert(#state.openPages == 3 and state.openPages[1] == "library:problems")
+        local left = menu.displays[1]
+        assert(left.connector == "eDP-1" and left.name == "Lily pond")
+        assert(left.image == "/fixture-media/thumbs/lily-pond.png", "thumbnail must win over the still")
+        assert(left.untilTime == "18:00" and left.nextChangeIn == 720 and left.route == "schedule")
+        assert(menu.playlists[1].cover == "/fixture-media/thumbs/lily-pond.png")
+        assert(menu.playlists[3].cover == "", "a playlist without covers keeps an icon")
+    """,
+    "stale": r"""
+        local state, menu = states[STATE_KEY], states[MENU_KEY]
+        assert(state.running and state.stale, "a busy status is stale, not stopped")
+        assert(#menu.displays == 2 and menu.displays[2].name == "Rainy window", "last known displays were dropped")
+    """,
+    "mirrored": r"""
+        local state, menu = states[STATE_KEY], states[MENU_KEY]
+        assert(state.displayMode == "mirrored" and state.colorsDisplay == "eDP-1")
+        -- Release 1 fallbacks: the still's stem without `-still`, the still
+        -- as picture, no end time and no countdown.
+        assert(state.showing == "lily-pond", state.showing)
+        local first = menu.displays[1]
+        assert(first.name == "lily-pond" and first.image == "/fixture-media/lily-pond-still.png")
+        assert(first.untilTime == "" and first.nextChangeIn == nil)
+        assert(#state.openPages == 0)
+    """,
+    "mixed": r"""
+        local state, menu = states[STATE_KEY], states[MENU_KEY]
+        assert(state.source == "mixed" and state.playbackState == "mixed")
+        assert(menu.displays[1].route == "schedule" and menu.displays[1].manual == false)
+        assert(menu.displays[2].route == "manual" and menu.displays[2].manual == true)
+        assert(menu.displays[2].playbackState == "paused")
+        assert(state.showing == "lily-pond and rainy-window", state.showing)
+    """,
+    "your-pick": r"""
+        local menu = states[MENU_KEY]
+        assert(menu.displays[1].route == "manual" and menu.displays[1].cycleEnabled == false)
+        assert(states[STATE_KEY].cycleSource == "manual")
+    """,
+    "battery": r"""
+        local state = states[STATE_KEY]
+        assert(state.animationsInhibited and state.animationInhibitionReason == "battery")
+        assert(state.playbackState == "playing", "battery must not rewrite playback")
+    """,
+    "skipped": r"""
+        assert(states[STATE_KEY].skippedCount == 1)
+        assert(#states[MENU_KEY].displays == 1)
+        for _, call in ipairs(calls) do
+            assert(not string.find(call.command, "--sync-runtime-health", 1, true), "durable finding re-synced")
+        end
+    """,
+    "error": r"""
+        local state, menu = states[STATE_KEY], states[MENU_KEY]
+        assert(state.runtimeError == "mpvpaper exited with status 1 on eDP-2")
+        assert(menu.displays[2].rendererFailed and menu.displays[2].error ~= "")
+        assert(not menu.displays[1].rendererFailed)
+    """,
+    "service-down": r"""
+        local state, menu = states[STATE_KEY], states[MENU_KEY]
+        assert(not state.running and not state.launching and state.error == "")
+        assert(#menu.displays == 0 and #menu.playlists == 0)
+        for _, call in ipairs(calls) do
+            assert(not string.find(call.command, "--service-startup-prepare", 1, true), "a poll started the service")
+        end
+    """,
+    "starting": r"""
+        assert(states[STATE_KEY].launching == true)
+        local seen = {}
+        for _, call in ipairs(calls) do
+            assert(not string.find(call.command, "systemctl", 1, true), "start reached systemctl: " .. call.command)
+            table.insert(seen, call.command)
+        end
+        local joined = table.concat(seen, "\n")
+        for _, expected in ipairs({
+            "'/fake/bin/wall-in-one' --service-startup-prepare",
+            "'/fake/bin/wall-in-one-service' --check-config",
+            "'/fake/bin/wall-in-one-service' --wait-for-config",
+        }) do
+            assert(string.find(joined, expected, 1, true), "start did not run " .. expected)
+        end
+    """,
+}
+
+# Per-fixture checks on the rendered panel (after PANEL_OPEN).
+PANEL_CHECKS: dict[str, str] = {
+    "two-outputs": r"""
+        assert(hasText("Lily pond") and hasText("Rainy window"))
+        assert(hasText("Frog day · from schedule until 18:00"))
+        assert(hasText("Playing · Next in 12 min") and hasText("Playing · Next in 25 min"))
+        assert(hasText("Frog day · from schedule until 18:00"), "header summary")
+        assert(#all(function(n) return n.kind == "image" end) == 4, "two thumbnails and two covers")
+        -- Scope: all displays by default, then one display via ctl on.
+        assert(button("All displays").props.selected == true)
+        click(tooltip("Next wallpaper"))
+        sent("next", nil, nil)
+        click(button("eDP-2"))
+        assert(button("eDP-2").props.selected == true and button("All displays").props.selected == false)
+        assert(keyed("card-eDP-2").props.border == "primary", "the scoped card is marked")
+        click(tooltip("Next wallpaper"))
+        sent("next", nil, "eDP-2")
+        click(tooltip("Shuffle the order"))
+        sent("shuffle", "on", "eDP-2")
+        click(tooltip("Change wallpaper automatically"))
+        sent("cycle", "off", "eDP-2")
+        click(tooltip("Pause animation"))
+        sent("pause", nil, "eDP-2")
+        click(button("Frog night"))
+        sent("playlist-use", "frog-night", "eDP-2")
+        -- Choosing a card scopes the transport too; choosing it again
+        -- returns to all displays.
+        click(keyed("card-eDP-1"))
+        click(tooltip("Previous wallpaper"))
+        sent("previous", nil, "eDP-1")
+        click(keyed("card-eDP-1"))
+        click(tooltip("Previous wallpaper"))
+        sent("previous", nil, nil)
+        -- ⋯ holds Random and Stop.
+        assert(#all(function(n) return n.props.text == "Random wallpaper" end) == 0)
+        click(tooltip("More playback actions"))
+        click(button("Random wallpaper"))
+        sent("random", nil, nil)
+        click(button("Stop animation (keep still)"))
+        sent("stop", nil, nil)
+        -- Footer links open the app on the pages it knows today.
+        click(button("Schedule"))
+        sent("open-app", "schedules", nil)
+        assert(closed == 1)
+    """,
+    "stale": r"""
+        assert(hasText("Status unavailable · last known"))
+        assert(hasText("Status unavailable, showing the last known state"))
+        assert(keyed("card-eDP-1").props.opacity == 0.55, "stale cards are dimmed")
+        assert(hasText("Lily pond"), "last known wallpaper is kept")
+        click(button("Refresh"))
+        sent("status", nil, nil)
+    """,
+    "mirrored": r"""
+        assert(hasText("lily-pond"), "file stem until the app sends names")
+        assert(hasText("Frog day · from schedule"))
+        assert(hasText("All displays"), "one card stands for both displays")
+        assert(#all(function(n) return n.kind == "button" and n.props.text == "eDP-1" end) == 0,
+            "mirrored mode has no display scope")
+        assert(#all(function(n) return type(n.props.key) == "string" and string.sub(n.props.key, 1, 5) == "card-" end) == 1)
+        assert(#all(function(n) return n.props.text == "Resume schedule" end) == 0)
+        assert(hasText("Playing"), "no countdown without next_change_in_s")
+        assert(#all(function(n) return n.kind == "image" end) == 1, "the still is the card picture")
+        click(tooltip("Pause animation"))
+        sent("pause", nil, nil)
+        click(button("Cozy rain"))
+        sent("playlist-use", "cozy-rain", nil)
+    """,
+    "mixed": r"""
+        assert(hasText("Different on each display"))
+        assert(hasText("Frog day · from schedule") and hasText("Frog night · your pick"))
+        local resumes = all(function(n) return n.props.text == "Resume schedule" end)
+        assert(#resumes == 1, "Resume schedule belongs only to the picked display")
+        click(resumes[1])
+        sent("schedule-follow", nil, "eDP-2")
+        -- A half-paused pair plays explicitly; it never toggles.
+        click(tooltip("Play on all displays"))
+        sent("play", nil, nil)
+        click(button("eDP-2"))
+        click(tooltip("Resume animation"))
+        sent("play", nil, "eDP-2")
+        click(button("eDP-1"))
+        click(tooltip("Pause animation"))
+        sent("pause", nil, "eDP-1")
+        assert(hasText("eDP-1") and hasText("eDP-2"))
+    """,
+    "your-pick": r"""
+        assert(hasText("Cozy rain · your pick"))
+        assert(hasText("Playing · Not changing"))
+        click(button("Resume schedule"))
+        sent("schedule-follow", nil, nil)
+        click(tooltip("More playback actions"))
+        local count = #commands
+        click(button("Use the app's rotation settings"))
+        assert(#commands == count + 2)
+        assert(commands[count + 1].verb == "cycle" and commands[count + 1].argument == "default")
+        sent("shuffle", "default", nil)
+    """,
+    "battery": r"""
+        assert(hasText("On battery: animations are paused and stills stay on screen"))
+        click(button("Battery settings"))
+        sent("open-app", "settings", nil)
+        assert(closed == 1)
+    """,
+    "skipped": r"""
+        assert(hasText("1 wallpaper is being skipped after a playback problem"))
+        assert(hasText("alpine-morning") and hasText("MC day · from schedule"))
+        assert(#all(function(n) return n.props.text == "All displays" end) == 0, "one display needs no label")
+        click(button("Review"))
+        sent("open-app", "browse", nil)
+        -- A newer app that advertises the problem list gets the deep link.
+        local state = table.clone(STATE)
+        state.openPages = { "library:problems" }
+        noctalia.state.set("wall_in_one_state", state)
+        noctalia.state.set("wall_in_one_menu", MENU)
+        click(button("Review"))
+        sent("open-app", "library:problems", nil)
+        state = table.clone(STATE)
+        state.skippedCount = 3
+        noctalia.state.set("wall_in_one_state", state)
+        noctalia.state.set("wall_in_one_menu", MENU)
+        assert(hasText("3 wallpapers are being skipped after playback problems"))
+    """,
+    "error": r"""
+        assert(hasText("mpvpaper exited with status 1 on eDP-2"))
+        assert(hasText("Playback problem"))
+        click(button("Open app"))
+        sent("open-app", nil, nil)
+    """,
+    "service-down": r"""
+        assert(hasText("The wallpaper service isn't running, so nothing changes on schedule"))
+        assert(hasText("Wallpaper service isn't running") and hasText("Your last wallpaper stays on screen"))
+        assert(hasText("Playlists appear when the service is running."))
+        assert(tooltip("Next wallpaper").props.enabled == false)
+        click(button("Start"))
+        sent("launch", nil, nil)
+        click(tooltip("Start the wallpaper service"))
+        sent("launch", nil, nil)
+    """,
+    "starting": r"""
+        assert(hasText("Starting…") and hasText("Starting the wallpaper service…"))
+        assert(#all(function(n) return type(n.props.key) == "string" and string.sub(n.props.key, 1, 7) == "banner-" end) == 0)
+        assert(tooltip("Start the wallpaper service").props.enabled == false, "no second start while starting")
+    """,
+}
+
+WIDGET_CHECKS: dict[str, str] = {
+    "two-outputs": r"""
+        assert(barText == "Lily pond and Rainy wi…", barText)
+        assert(string.find(barTooltip, "Frog day · from schedule until 18:00", 1, true))
+        assert(not string.find(barTooltip, "Different on each display", 1, true))
+    """,
+    "mirrored": r"""
+        assert(barText == "lily-pond", "the bar shows the wallpaper, not the playlist")
+    """,
+    "mixed": r"""
+        assert(string.find(barTooltip, "Different on each display", 1, true))
+        assert(string.find(barTooltip, "eDP-2: rainy-window · Frog night · your pick", 1, true), barTooltip)
+        assert(string.find(barTooltip, "Playback differs by display", 1, true))
+        assert(not string.find(barTooltip, "following", 1, true))
+    """,
+    "service-down": r"""
+        assert(barText == "Not running")
+    """,
+    "starting": r"""
+        assert(barText == "Starting…")
+    """,
+    "stale": r"""
+        assert(barText == "Status unavailable")
+    """,
+}
+
+
+def discover_luau() -> Path | None:
+    from test_thin_client import discover_tool
+
+    return discover_tool("luau")
+
+
+class PanelFixtureMatrix(unittest.TestCase):
+    maxDiff = None
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.luau = discover_luau()
+        cls.fixtures = companion_fixtures.materialize(MEDIA)
+        translations = flatten(json.loads(read("translations/en.json")))
+        cls.prelude = (
+            "local TRANSLATIONS = " + to_luau(translations) + "\n" + textwrap.dedent(TRANSLATE) + textwrap.dedent(SERIALIZE)
+        )
+
+    def run_luau(self, source: str) -> str:
+        if self.luau is None:
+            self.skipTest("standalone luau runtime is not discoverable")
+        with tempfile.TemporaryDirectory(prefix="wio-matrix-") as temporary:
+            script = Path(temporary) / "case.luau"
+            script.write_text(source, encoding="utf-8")
+            result = subprocess.run(
+                [str(self.luau), str(script)], capture_output=True, text=True, timeout=30, check=False
+            )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout
+
+    def publish(self, name: str) -> tuple[str, str]:
+        """Run the real service on a fixture; return its STATE and MENU."""
+        fixture = self.fixtures[name]
+        before = self.fixtures["two-outputs" if name == "stale" else "mirrored"]["status"]
+        run = textwrap.dedent(SERVICE_RUN)
+        source = (
+            self.prelude
+            + textwrap.dedent(SERVICE_HOST)
+            + read("service.luau")
+            + "\nlocal BEFORE_STATUS = "
+            + to_luau(before)
+            + "\nlocal FIXTURE_STATUS = "
+            + to_luau(fixture.get("status"))
+            + f"\nlocal EXIT = {int(fixture['exit'])}"
+            + "\nlocal STDERR = "
+            + to_luau(fixture.get("stderr", ""))
+            + "\nlocal LAUNCH = "
+            + ("true" if fixture.get("launch") else "false")
+            + "\n"
+            + run
+            + textwrap.dedent(SERVICE_CHECKS[name])
+            + '\nprint("@@STATE@@" .. serialize(states[STATE_KEY]))'
+            + '\nprint("@@MENU@@" .. serialize(states[MENU_KEY]))\n'
+        )
+        output = self.run_luau(source)
+        state = re.search(r"^@@STATE@@(.*)$", output, re.MULTILINE)
+        menu = re.search(r"^@@MENU@@(.*)$", output, re.MULTILINE)
+        assert state is not None and menu is not None, output
+        return state.group(1), menu.group(1)
+
+    def present(self, entry: str, state: str, menu: str, checks: str, opener: str = "") -> str:
+        source = (
+            self.prelude
+            + f"local STATE = {state}\nlocal MENU = {menu}\nlocal EXISTING = {to_luau(EXISTING)}\n"
+            + textwrap.dedent(PANEL_HOST)
+            + read(entry)
+            + "\n"
+            + textwrap.dedent(opener)
+            + textwrap.dedent(checks)
+        )
+        return self.run_luau(source)
+
+    def test_every_fixture_has_checks(self) -> None:
+        self.assertEqual(set(SERVICE_CHECKS), set(companion_fixtures.FIXTURES))
+        self.assertEqual(set(PANEL_CHECKS), set(companion_fixtures.FIXTURES))
+
+    def test_fixture_matrix(self) -> None:
+        dump_dir = os.environ.get("WIO_PANEL_DUMP")
+        for name in companion_fixtures.FIXTURES:
+            with self.subTest(fixture=name):
+                state, menu = self.publish(name)
+                # The dump shows the panel as opened, before any check clicks.
+                dump = '\nprint("@@DUMP@@")\nprint(dump(tree))\nprint("@@END@@")\n' if dump_dir else ""
+                output = self.present("panel.luau", state, menu, dump + PANEL_CHECKS[name], PANEL_OPEN)
+                if dump_dir:
+                    Path(dump_dir).mkdir(parents=True, exist_ok=True)
+                    tree = output.split("@@DUMP@@\n", 1)[1].split("@@END@@", 1)[0]
+                    (Path(dump_dir) / f"{name}.txt").write_text(tree, encoding="utf-8")
+                if name in WIDGET_CHECKS:
+                    self.present("widget.luau", state, menu, WIDGET_CHECKS[name])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

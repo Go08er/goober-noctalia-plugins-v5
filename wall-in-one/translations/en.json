@@ -9,69 +9,86 @@
     "pair": "{first} and {second}"
   },
   "panel": {
-    "displays": {
-      "edit": "Edit display assignments",
-      "overridden": "{display} — assigned {assigned}, playing {effective}",
-      "row": "{display} — {playlist}",
-      "title": "Displays"
+    "banner": {
+      "battery": "On battery: animations are paused and stills stay on screen",
+      "battery_settings": "Battery settings",
+      "open_app": "Open app",
+      "power_unknown": "Power status is unknown, so animations stay paused",
+      "refresh": "Refresh",
+      "renderer_failed": "A wallpaper couldn't be played",
+      "review": "Review",
+      "skipped_many": "{count} wallpapers are being skipped after playback problems",
+      "skipped_one": "1 wallpaper is being skipped after a playback problem",
+      "stale": "Status unavailable, showing the last known state",
+      "start": "Start",
+      "stopped": "The wallpaper service isn't running, so nothing changes on schedule",
+      "try_again": "Try again"
     },
-    "not_running": "Wall-in-One is not running",
-    "nothing_applied": "No wallpaper applied",
-    "open_app": "Open Wall-in-One",
-    "playback": {
-      "next": "Next",
-      "pause": "Pause",
+    "card": {
+      "last_stays": "Your last wallpaper stays on screen",
+      "next_in": "Next in {minutes} min",
+      "not_changing": "Not changing",
+      "nothing": "No wallpaper on screen",
+      "nothing_detail": "Choose a playlist below",
       "paused": "Paused",
-      "play": "Play",
       "playing": "Playing",
-      "previous": "Previous",
-      "random": "Random jump",
-      "resume": "Resume motion",
-      "stop": "Stop motion",
-      "stop_hint": "Pause freezes motion in memory. Stop releases the renderer and leaves its still visible.",
-      "stopped": "Motion stopped",
-      "title": "Playback"
+      "problem": "Playback problem",
+      "starting": "Starting the wallpaper service…",
+      "still_only": "Still only",
+      "stopped": "Wallpaper service isn't running",
+      "timing": "{state} · {timing}"
     },
-    "power": {
-      "on_battery": "Animations stopped on battery. Playback and schedule choices are unchanged.",
-      "unavailable": "Animations remain stopped while power status is unavailable."
+    "close": "Close",
+    "links": {
+      "displays": "Displays",
+      "library": "Library",
+      "playlists": "Playlists",
+      "schedule": "Schedule"
     },
-    "modes": {
-      "app_default": "Following the app default",
-      "cycle_state": "Cycle: {state}",
-      "manual": "Manual session override",
-      "off": "Off",
-      "on": "On",
-      "shuffle_hint": "Controls the order used while cycling",
-      "shuffle_state": "Shuffle: {state}",
-      "title": "Rotation modes",
-      "turn_off": "Turn off",
-      "turn_on": "Turn on",
-      "use_default": "Use app cycle default"
+    "more": {
+      "app_defaults": "Use the app's rotation settings",
+      "random": "Random wallpaper",
+      "stop": "Stop animation (keep still)"
     },
+    "open_app": "Open Wall-in-One",
     "playlists": {
       "empty": "Create a playlist in the app first.",
-      "row": "{name} · {count} entries",
-      "title": "Play now",
-      "unavailable": "Playlists become available when the service is ready."
+      "title": "PLAYLISTS",
+      "unavailable": "Playlists appear when the service is running."
     },
-    "schedule": {
-      "active": "Active playlist: {playlist}",
-      "all_day": "all day",
-      "default": "Calendar fallback: {playlist}",
-      "edit": "Edit schedules",
-      "following": "following schedule",
-      "manual": "manual override",
-      "no_playlist": "No active playlist",
-      "override": "Manual override: {playlist}",
-      "resume": "Follow schedule",
-      "rule": "Scheduled now: {playlist} · {when}",
-      "title": "Schedule"
+    "resume": "Resume schedule",
+    "scope": {
+      "all": "All displays"
     },
-    "settings": "Plugin settings",
-    "starting": "Starting Wall-in-One…",
-    "summary": "{playlist} · {playback} · {source}",
-    "title": "Wall-in-One"
+    "summary": {
+      "different": "Different on each display",
+      "nothing": "No wallpaper on screen",
+      "paused": "Paused · {reason}",
+      "stale": "Status unavailable · last known",
+      "starting": "Starting…",
+      "still_only": "Still only · {reason}",
+      "stopped": "Wallpaper service isn't running"
+    },
+    "title": "Wall-in-One",
+    "transport": {
+      "change_automatically": "Change wallpaper automatically",
+      "more": "More playback actions",
+      "next": "Next wallpaper",
+      "pause": "Pause animation",
+      "play_all": "Play on all displays",
+      "previous": "Previous wallpaper",
+      "resume": "Resume animation",
+      "shuffle": "Shuffle the order",
+      "start": "Start the wallpaper service"
+    }
+  },
+  "reason": {
+    "assignment": "this display's playlist",
+    "default": "nothing scheduled",
+    "line": "{playlist} · {reason}",
+    "manual": "your pick",
+    "schedule": "from schedule",
+    "until": "{reason} until {time}"
   },
   "settings": {
     "binary": {
@@ -111,17 +128,17 @@
     "timed_out": "Wall-in-One did not answer its control socket in time."
   },
   "widget": {
-    "status_unavailable": "Status unavailable",
-    "gestures": "Click to choose a playlist or open the app.",
-    "manual": "Manual playlist override",
-    "motion_stopped": "Motion stopped; paired still remains",
+    "display_line": "{display}: {name} · {reason}",
+    "gestures": "Click to open the controls.",
+    "mixed": "Playback differs by display",
+    "motion_stopped": "Animation stopped; the still stays on screen",
     "nothing_applied": "No wallpaper applied",
     "paused": "Paused",
     "playing": "Playing",
-    "scheduled": "Following schedule",
     "starting": "Starting…",
+    "status_unavailable": "Status unavailable",
     "stopped": "Not running",
-    "stopped_hint": "The plugin will start the Wall-in-One service.",
+    "stopped_hint": "Open the controls to start the wallpaper service.",
     "title": "Wall-in-One"
   }
 }

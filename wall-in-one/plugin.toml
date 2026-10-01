@@ -39,7 +39,7 @@ entry = "service.luau"
 id = "wall-in-one"
 entry = "widget.luau"
 
-  # The widget is deliberately only a way into the playlist menu. Wallpaper
+  # The widget is deliberately only a way into the controls panel. Wallpaper
   # playback policy belongs to the standalone app, not to hidden bar gestures.
   [widget.actions]
   left = "panel-toggle goober/wall-in-one:controls"
@@ -83,11 +83,14 @@ entry = "widget.luau"
   label_key = "settings.colors.stopped"
   default = "on_surface_variant"
 
+# The app's player bar, unfolded: one card per display, the transport, and
+# the playlists. Noctalia panels have a fixed size, so this fits two display
+# cards, two banners and five playlist rows before the list scrolls.
 [[panel]]
 id = "controls"
 entry = "panel.luau"
-width = 340
-height = 440
+width = 380
+height = 600
 placement = "attached"
 position = "auto"
 open_near_click = true

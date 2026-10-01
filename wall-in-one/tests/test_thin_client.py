@@ -76,7 +76,12 @@ class ThinClientContract(unittest.TestCase):
         self.assertEqual(manifest["id"], "goober/wall-in-one")
         self.assertEqual(manifest["name"], "Wall-in-One")
         self.assertEqual(manifest["version"], "0.1.3")
+        # Nothing the rework uses needs a newer host: images, button
+        # `selected`/`tooltip`/`controlSize` and closures predate API 17.
         self.assertEqual(manifest["plugin_api"], 17)
+        controls = manifest["panel"][0]
+        self.assertEqual((controls["width"], controls["height"]), (380, 600))
+        self.assertEqual(controls["placement"], "attached")
         self.assertEqual(manifest["dependencies"], ["wall-in-one"])
 
         expected = {
@@ -119,27 +124,42 @@ class ThinClientContract(unittest.TestCase):
             )
         # These keys are selected dynamically, so a literal tr() scan cannot
         # see them.
-        referenced.update(
-            {
-                "panel.playback.pause",
-                "panel.playback.paused",
-                "panel.playback.play",
-                "panel.playback.playing",
-                "panel.playback.stopped",
-                "panel.modes.app_default",
-                "panel.modes.manual",
-                "panel.modes.off",
-                "panel.modes.on",
-                "panel.modes.turn_off",
-                "panel.modes.turn_on",
-                "panel.playlists.empty",
-                "panel.playlists.unavailable",
-                "panel.schedule.following",
-                "panel.schedule.manual",
-            }
-        )
+        dynamic = {
+            "panel.banner.battery",
+            "panel.banner.power_unknown",
+            "panel.banner.start",
+            "panel.banner.try_again",
+            "panel.card.paused",
+            "panel.card.playing",
+            "panel.card.still_only",
+            "panel.links.displays",
+            "panel.links.library",
+            "panel.links.playlists",
+            "panel.links.schedule",
+            "panel.playlists.empty",
+            "panel.playlists.unavailable",
+            "panel.transport.play_all",
+            "panel.transport.resume",
+            "reason.assignment",
+            "reason.default",
+            "reason.manual",
+            "reason.schedule",
+            "state.startup_timed_out",
+            "state.unit_query_timed_out",
+            "state.unit_start_timed_out",
+        }
+        sources = "\n".join(read(entry_name) for entry_name in declared)
+        for key in dynamic:
+            self.assertIn(f'"{key}"', sources, f"stale dynamic translation key: {key}")
+        referenced.update(dynamic)
         missing = referenced - translations.keys()
         self.assertFalse(missing, f"missing translations: {missing}")
+        unused = {
+            key
+            for key in translations.keys() - referenced
+            if not key.startswith(("settings.", "display_mode."))
+        }
+        self.assertFalse(unused, f"unused translations: {unused}")
 
         actions = manifest["widget"][0]["actions"]
         self.assertEqual(
@@ -250,15 +270,20 @@ class ThinClientContract(unittest.TestCase):
             "playlist-use",
             "schedule-follow",
             "previous",
-            "toggle",
+            "play",
+            "pause",
             "next",
             "random",
             "stop",
             "shuffle",
             "cycle",
             "open-app",
+            "launch",
+            "status",
         ):
             self.assertIn(f'"{verb}"', panel)
+        # Mixed playback must never flip into its inverse.
+        self.assertNotIn('"toggle"', panel)
         for authoring_verb in (
             'send("playlists"',
             'send("schedule"',
@@ -269,13 +294,23 @@ class ThinClientContract(unittest.TestCase):
             'send("reload-palette"',
         ):
             self.assertNotIn(authoring_verb, panel)
-        self.assertIn('send("open-app", "schedules")', panel)
-        self.assertIn('send("open-app", "displays")', panel)
+        # Footer links use only pages every supported app's `ctl open`
+        # accepts; deeper pages are used only when the app advertises them.
+        for page in ("browse", "playlists", "schedules", "displays"):
+            self.assertIn(f'page = "{page}"', panel)
+        for deep, fallback in (
+            ('"library:problems"', '"browse"'),
+            ('"settings:battery"', '"settings"'),
+            ('"settings:log"', "nil"),
+        ):
+            self.assertIn(f"openApp({deep}, {fallback})", panel)
         self.assertIn('glyph = "dice"', panel)
-        self.assertIn('send("stop", nil)', panel)
-        self.assertIn('send("cycle", "default")', panel)
-        self.assertNotIn("panel.playback.shuffle_on", panel)
-        self.assertNotIn("panel.playback.shuffle_off", panel)
+        self.assertIn('act("stop")', panel)
+        self.assertIn('act("cycle", "default")', panel)
+        # Dropped with the old layout: rotation-mode rows, the stop hint,
+        # Refresh as a permanent button, Plugin settings, assignment text.
+        for removed in ("panel.modes.", "stop_hint", "openSettings", "assigned_playlist", "panel.displays."):
+            self.assertNotIn(removed, panel)
 
         # Inventory comes only from the same decoded status snapshot as the
         # playback state. Runtime listing and display-mutation verbs do not
@@ -1034,11 +1069,12 @@ class ThinClientContract(unittest.TestCase):
                     watch = function(key, callback) watches[key] = callback end,
                 },
                 setUpdateInterval = function(_value) end,
+                fileExists = function(_path) return false end,
             }
             local ui = setmetatable({}, { __index = function(_table, _key)
                 return function(properties, children) return { props = properties, children = children } end
             end })
-            local panel = { render = function(value) tree = value end }
+            local panel = { render = function(value) tree = value end, close = function() end }
             local barWidget = setmetatable({
                 setTooltip = function(value) tooltipText = value end,
             }, { __index = function() return function() end end })
@@ -1060,21 +1096,21 @@ class ThinClientContract(unittest.TestCase):
             states.wall_in_one_state = current
             watches.wall_in_one_state(current)
             watches.wall_in_one_menu(states.wall_in_one_menu)
-            assert(hasText(tree, "panel.power.on_battery"))
+            assert(hasText(tree, "panel.banner.battery"))
             assert(current.playbackState == "paused", "power presentation changed manual playback")
             current.animationInhibitionReason = "power-unavailable"
             watches.wall_in_one_state(current)
             watches.wall_in_one_menu(states.wall_in_one_menu)
-            assert(hasText(tree, "panel.power.unavailable"))
+            assert(hasText(tree, "panel.banner.power_unknown"))
             current.animationsInhibited = false
             watches.wall_in_one_state(current)
             watches.wall_in_one_menu(states.wall_in_one_menu)
-            assert(not hasText(tree, "panel.power.unavailable"))
+            assert(not hasText(tree, "panel.banner.power_unknown"))
             current.stale = true
             watches.wall_in_one_state(current)
             watches.wall_in_one_menu(states.wall_in_one_menu)
-            assert(hasText(tree, "state.status_unavailable"))
-            assert(hasText(tree, "state.last_known"))
+            assert(hasText(tree, "panel.summary.stale"))
+            assert(hasText(tree, "panel.banner.stale"))
             current.running = false
             states.wall_in_one_state = current
             onOpen(nil)
@@ -1087,11 +1123,11 @@ class ThinClientContract(unittest.TestCase):
                 animationsInhibited = true, animationInhibitionReason = "battery",
             }
             watches.wall_in_one_state(current)
-            assert(string.find(tooltipText, "panel.power.on_battery", 1, true))
+            assert(string.find(tooltipText, "panel.banner.battery", 1, true))
             assert(string.find(tooltipText, "widget.paused", 1, true))
             current.animationInhibitionReason = "power-unavailable"
             watches.wall_in_one_state(current)
-            assert(string.find(tooltipText, "panel.power.unavailable", 1, true))
+            assert(string.find(tooltipText, "panel.banner.power_unknown", 1, true))
             current.stale = true
             watches.wall_in_one_state(current)
             assert(string.find(tooltipText, "state.status_unavailable", 1, true))
@@ -1104,6 +1140,10 @@ class ThinClientContract(unittest.TestCase):
                 result = subprocess.run([str(runtime), str(harness)], capture_output=True, text=True, timeout=15)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+
+# The fixture matrix runs with this file, which is the entry point the app's
+# companion-plugin-contract check invokes.
+from test_panel_matrix import PanelFixtureMatrix  # noqa: E402,F401
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

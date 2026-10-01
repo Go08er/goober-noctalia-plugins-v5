@@ -1,11 +1,20 @@
 --!nonstrict
--- Bar client. Presentation only: every configured click opens the same small
--- playlist menu, and the singleton service owns every call to the app.
+-- Bar client. Presentation only: every configured click opens the same
+-- controls panel, and the singleton service owns every call to the app.
 
 local STATE_KEY = "wall_in_one_state"
+local MENU_KEY = "wall_in_one_menu"
 local MAX_TEXT = 22
 
+local ROUTE_KEYS = {
+    manual = "reason.manual",
+    schedule = "reason.schedule",
+    assignment = "reason.assignment",
+    default = "reason.default",
+}
+
 local state = nil
+local menu = nil
 local hovered = false
 
 local function widgetCfg(key)
@@ -48,6 +57,55 @@ local function presentation()
     return glyphCfg("glyph", "library-photo"), widgetCfg("color")
 end
 
+-- Same wording as the panel: "Frog day · from schedule until 18:00".
+local function reasonText(display)
+    local key = ROUTE_KEYS[display.route or ""]
+    local reason = if key ~= nil then noctalia.tr(key) else ""
+    local untilTime = tostring(display.untilTime or "")
+    if reason ~= "" and display.route ~= "manual" and untilTime ~= "" then
+        reason = noctalia.tr("reason.until", { reason = reason, time = untilTime })
+    end
+    local playlist = tostring(display.playlist or "")
+    if playlist ~= "" and reason ~= "" then
+        return noctalia.tr("reason.line", { playlist = playlist, reason = reason })
+    end
+    return if playlist ~= "" then playlist else reason
+end
+
+local function displays()
+    return if type(menu) == "table" and type(menu.displays) == "table" then menu.displays else {}
+end
+
+-- The names on screen and one shared reason, or one line per display when
+-- the reasons differ, so a mixed pair never reads as "following schedule".
+local function nowLines()
+    local list = displays()
+    if #list == 0 then
+        local showing = tostring(state.showing or "")
+        return { if showing ~= "" then showing else noctalia.tr("widget.nothing_applied") }
+    end
+    local first = reasonText(list[1])
+    local same = true
+    for index = 2, #list do
+        if reasonText(list[index]) ~= first then
+            same = false
+        end
+    end
+    if same then
+        local showing = tostring(state.showing or "")
+        return { if showing ~= "" then showing else noctalia.tr("widget.nothing_applied"), first }
+    end
+    local lines = { noctalia.tr("panel.summary.different") }
+    for _, display in ipairs(list) do
+        table.insert(lines, noctalia.tr("widget.display_line", {
+            display = tostring(display.connector or ""),
+            name = tostring(display.name or ""),
+            reason = reasonText(display),
+        }))
+    end
+    return lines
+end
+
 local function tooltip()
     if type(state) == "table" and state.stale == true then
         return noctalia.tr("widget.title") .. "\n" .. noctalia.tr("state.status_unavailable")
@@ -64,30 +122,28 @@ local function tooltip()
         return noctalia.tr("widget.title") .. "\n" .. noctalia.tr("widget.stopped_hint")
     end
 
-    local showing = tostring(state.showing or "")
-    local lines = {
-        noctalia.tr("widget.title"),
-        if showing ~= "" then showing else noctalia.tr("widget.nothing_applied"),
-        if state.playbackState == "stopped"
-            then noctalia.tr("widget.motion_stopped")
-            elseif state.playbackState == "paused" or state.paused == true
-            then noctalia.tr("widget.paused")
-            else noctalia.tr("widget.playing"),
-        if tostring(state.source or "") == "manual"
-            then noctalia.tr("widget.manual")
-            else noctalia.tr("widget.scheduled"),
-        "",
-        noctalia.tr("widget.gestures"),
-    }
-    local runtimeError = tostring(state.runtimeError or "")
+    local lines = { noctalia.tr("widget.title") }
+    for _, line in ipairs(nowLines()) do
+        table.insert(lines, line)
+    end
+    table.insert(lines, if state.playbackState == "stopped"
+        then noctalia.tr("widget.motion_stopped")
+        elseif state.playbackState == "mixed"
+        then noctalia.tr("widget.mixed")
+        elseif state.playbackState == "paused" or state.paused == true
+        then noctalia.tr("widget.paused")
+        else noctalia.tr("widget.playing"))
     if state.animationsInhibited == true then
-        table.insert(lines, 5, noctalia.tr(if state.animationInhibitionReason == "battery"
-            then "panel.power.on_battery"
-            else "panel.power.unavailable"))
+        table.insert(lines, noctalia.tr(if state.animationInhibitionReason == "battery"
+            then "panel.banner.battery"
+            else "panel.banner.power_unknown"))
     end
+    local runtimeError = tostring(state.runtimeError or "")
     if runtimeError ~= "" then
-        table.insert(lines, 5, runtimeError)
+        table.insert(lines, runtimeError)
     end
+    table.insert(lines, "")
+    table.insert(lines, noctalia.tr("widget.gestures"))
     return table.concat(lines, "\n")
 end
 
@@ -117,7 +173,12 @@ noctalia.state.watch(STATE_KEY, function(nextState)
     state = nextState
     render()
 end)
+noctalia.state.watch(MENU_KEY, function(nextMenu)
+    menu = nextMenu
+    render()
+end)
 state = noctalia.state.get(STATE_KEY)
+menu = noctalia.state.get(MENU_KEY)
 render()
 
 function update()
