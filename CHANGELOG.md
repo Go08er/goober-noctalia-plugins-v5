@@ -31,6 +31,8 @@ All notable staging changes will be recorded here.
   said, not the playlist. Its tooltip uses the panel's wording.
 - Opening the panel no longer starts a stopped service; **Start** does. The
   service is still started when the plugin loads.
+- An open panel now shows a stale status when it happens. Before, it only
+  appeared after reopening the panel.
 - Publish the display mode, the display that drives the desktop colors (to
   order cards; no color data) and the skipped-wallpaper count.
 - Read the optional Release 2 status fields listed in the README when an app
