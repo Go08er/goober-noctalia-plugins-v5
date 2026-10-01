@@ -42,12 +42,14 @@ All notable staging changes will be recorded here.
 - Open the app through `wall-in-one ctl open <page>`, which raises a running
   app or launches it on that page. Repeated opens while a launch settles show
   the last page once instead of starting another process.
-- Show one banner per condition, each with one action: a configuration the
-  service can't start with (Open Wall-in-One), a playback error or failed
-  command (Open app), stale status (Refresh), battery (Battery settings), and
-  skipped wallpapers (Review). Footer links open the app's Library,
-  Playlists, Schedule and Displays pages. A failed command no longer marks the
-  runtime stopped.
+- Show one banner per condition, each with one action: a playback error or
+  failed command (Open app), stale status (Refresh), battery (Battery
+  settings), and skipped wallpapers (Review). Footer links open the app's
+  Library, Playlists, Schedule and Displays pages. A failed command no longer
+  marks the runtime stopped.
+- While the service is down, the panel shows only the header's status line,
+  one status card and the footer links. The card carries Open Wall-in-One only
+  when the app alone can fix the problem, such as a configuration it rejects.
 - Remove the rotation-mode rows, the stop hint, the permanent Refresh button,
   Plugin settings and the read-only display-assignment text. The panel shows
   no palette or colors.
