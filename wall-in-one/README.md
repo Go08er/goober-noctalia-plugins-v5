@@ -6,12 +6,13 @@
 > requires the [Wall-in-One](https://github.com/Go08er/wall-in-one) app, which
 > is itself pre-alpha — this plugin is only ever as ready as that is.
 
-An intentionally small bar menu for the
-[Wall-in-One](https://github.com/Go08er/wall-in-one) wallpaper manager. All of
-the wallpaper logic lives in that standalone GTK4 application; this plugin is a
-thin client that drives it through `wall-in-one ctl`, which routes commands to
-the app's two local sockets. Nothing here downloads, decodes, or renders
-anything.
+The player bar of the
+[Wall-in-One](https://github.com/Go08er/wall-in-one) wallpaper manager,
+unfolded into a Noctalia bar panel: what each display shows and why, playback,
+and playlists. All of the wallpaper logic lives in that standalone GTK4
+application; this plugin is a thin client that drives it through
+`wall-in-one ctl`, which routes commands to the app's two local sockets.
+Nothing here downloads, decodes, or renders anything.
 
 ## Plugin
 
@@ -22,21 +23,21 @@ Plugin id `goober/wall-in-one`, with three entries:
   preparing and validating a direct runtime when the unit is absent, running
   `wall-in-one ctl <verb>`, and republishing each atomic runtime snapshot on a
   shared state channel that every other entry reads.
-- `wall-in-one` — the bar widget. Presentation only; clicks open its menu.
-- `controls` — the runtime control, playlist, schedule, and display menu. Open it from
-  anywhere with `noctalia msg panel-toggle goober/wall-in-one:controls`.
+- `wall-in-one` — the bar widget. It shows the wallpaper's name; clicks open
+  the panel.
+- `controls` — the controls panel: one card per display, playback for all
+  displays or one, playlists, and links into the app. Open it from anywhere
+  with `noctalia msg panel-toggle goober/wall-in-one:controls`.
 
 The plugin deliberately chooses the **minimal** side of “minimal or fully
 configurable.” It does not hide playback commands behind middle-click, wheel,
-or mouse-button gestures, and it does not duplicate the application's cycle,
-pairing, or schedule editors. The bar menu keeps only the common decisions
-that make sense there: choose the active playlist, resume calendar control,
-play/pause/stop or move through the playlist, control cycle and shuffle modes,
-inspect display assignments, or open the full application. Display assignment
-and schedule-rule editing remain configuration work in the app.
+or mouse-button gestures, and it does not duplicate the application's
+playlist, schedule, display, or color editors. The panel keeps only the
+decisions that make sense from the bar: what plays, on which display, and
+whether it follows the schedule. Everything else opens the app on the right
+page.
 
-The default left and right click actions open the menu. Use the menu's labelled
-controls to change playback, playlists, or rotation modes.
+The default left and right click actions open the panel.
 
 ### How it talks to the app
 
@@ -47,11 +48,10 @@ JSON `status` snapshot live there. The GTK authoring app owns
 plugin does not implement either line protocol: `wall-in-one ctl` routes each
 verb to its owner, and every plugin action is one asynchronous `ctl` invocation.
 
-One runtime `status` reply carries playback state plus the complete playlist,
-schedule, and display-assignment inventory. The menu never calls nonexistent
-runtime `playlists`, `schedule`, or `displays` listing verbs and does not need
-the GTK app to be running. Display assignments are read-only in the bar because
-they are configuration, not runtime state.
+One runtime `status` reply carries playback state plus the playlist and
+per-display inventory. The panel never calls nonexistent runtime `playlists`,
+`schedule`, or `displays` listing verbs and does not need the GTK app to be
+running. Actions for one display use `wall-in-one ctl on <connector> <verb>`.
 
 The plugin starts the service when its singleton entry loads. Without an
 explicit executable override, if the packaged
@@ -103,10 +103,11 @@ retry sooner.
   before enabling this companion.
 - Noctalia 5 with plugin API 17 or newer.
 
-Companion **v0.1.3** is paired with application **v0.1.4**. That app's
-`flake.lock` selects the committed companion containing startup, battery-display,
-and temporary-status handling fixes. Install the app first, complete its normal restart,
-then enable the matching companion; see the app's
+Companion **v0.2.0** works with application **v0.1.4** as released. A later
+app can add the optional status fields listed under
+[Status fields read when present](#status-fields-read-when-present); the
+panel uses them when they appear. Install the app first, complete its normal
+restart, then enable the companion; see the app's
 [update guide](https://github.com/Go08er/wall-in-one/blob/main/docs/updating.md).
 
 Application v0.1.3 remains compatible: the companion recognizes its older status
@@ -122,8 +123,9 @@ prove battery support.
 When `systemctl` is available, the plugin uses it to prefer the app's packaged
 user unit. It is optional when no user unit is installed. A missing unit or an
 explicit executable override uses the same migration/validation preflight
-before starting a detached runtime. Startup errors appear in the menu; use
-**Open Wall-in-One** to complete configuration if no library is selected.
+before starting a detached runtime. Startup errors appear as a banner in the
+panel; use **Open Wall-in-One** to complete configuration if no library is
+selected.
 
 Install the app first. It is a Nix flake:
 
@@ -139,39 +141,57 @@ binary ends up somewhere that is not on `PATH` — a checkout's
 
 ## Usage
 
-Place the **Wall-in-One** widget on a bar. It shows what is on screen now, or
-`Starting` while the service comes up. Either primary or secondary click opens
-the same compact menu; no other gesture changes wallpaper state.
+Place the **Wall-in-One** widget on a bar. Its text is the wallpaper on
+screen, such as "Lily pond", or "Lily pond and Rainy window" when two displays
+differ. It shows `Starting…` while the service comes up. Either click opens
+the controls panel; no other gesture changes wallpaper state.
 
 | gesture | action |
 |---|---|
-| left click | open the playlist menu |
-| right click | open the playlist menu |
+| left click | open the controls panel |
+| right click | open the controls panel |
 
-The menu lists named playlists with their entry counts and marks every playlist
-currently active on a display. Choosing another sends `playlist-use <name>`;
-**Follow schedule** sends `schedule-follow`. Playback controls send
-`previous`, `toggle`, `next`, `random`, `stop`, `cycle on|off|default`, and
-`shuffle on|off` directly to the Rust runtime. Random is a one-shot jump;
-shuffle changes the order used by future cycling. Cycle off holds the current
-wallpaper without stopping its motion. Pause freezes the resident renderer,
-while Stop releases it and leaves the paired still visible until Play resumes
-motion. The schedule section shows the calendar target and rule currently
-selected, including while a manual override is active.
+The panel is the app's player bar, unfolded, and uses the same words:
 
-When the app's **Stop animations on battery** option is enabled, the menu and
-widget tooltip show the resulting restriction separately from playback and
-renderer errors. It does not change your chosen playlist, manual playback
-state, or schedule. If power status becomes unavailable while the restriction
-is held, the companion says so instead of claiming that AC power has returned.
+- **Displays.** Each display has a card with its picture, the wallpaper's name
+  and why it is playing: "Frog day · from schedule", "Frog night · your pick",
+  "this display's playlist", or "nothing scheduled". In mirrored mode a single
+  card stands for **All displays**. A display that is playing your pick has
+  **Resume schedule** on its card. The header repeats the shared reason, or
+  reads "Different on each display".
+- **Scope.** When displays run separately, choose **All displays** or one
+  display, or click its card. The transport and the playlists then act on that
+  display through `wall-in-one ctl on <connector> <verb>`. All displays use
+  the plain verb.
+- **Transport.** Shuffle, previous, play or pause, next, and change wallpaper
+  automatically. Play and pause are always explicit, so displays in different
+  states never flip into each other's. **⋯** holds Random wallpaper and Stop
+  animation (keep still). While a session override is in force it also offers
+  Use the app's rotation settings (`cycle default` and `shuffle default`).
+- **Playlists.** Choosing one sends `playlist-use <id>` for the chosen scope.
+  Playlists on screen are highlighted, with the displays they are on.
+- **Banners.** There is one per condition, each with one action:
+  - the service isn't running: **Start**;
+  - a start or control call failed: **Try again**;
+  - a playback error: **Open app**;
+  - status unavailable: **Refresh**;
+  - animations paused on battery: **Battery settings**;
+  - wallpapers skipped after playback problems: **Review**.
+- **Footer.** Library, Playlists, Schedule and Displays open the app on that
+  page with `wall-in-one ctl open`.
 
-Displays show both their configured assignment and, when an override is in
-force, the playlist actually playing. Assignment is read-only here; **Edit
-display assignments** opens display assignments in the app's **Schedules**
-tab. **Edit schedules** runs
-`wall-in-one ctl open schedules`, landing directly on the full schedule editor.
-To inspect a pairing's still image, motion and colours, open its item in the
-app's **Library** tab.
+Opening the panel only refreshes the status. **Start** starts a stopped
+service, as does the play button, which then reads "Start the wallpaper
+service". Looking never starts it. The plugin still starts the service when it
+loads.
+
+When the app's **Stop animations on battery** option is enabled, a banner says
+so. It does not change your chosen playlist, manual playback state, or
+schedule. If power status becomes unavailable while the restriction is held,
+the banner says so instead of claiming that AC power has returned.
+
+Editing playlists, schedules, display assignments and colors stays in the
+app. The panel shows no palette or colors.
 
 ### Colour sync
 
@@ -221,3 +241,31 @@ Widget settings, per bar placement:
 - **Wallpaper name** — always, on hover, or never.
 - **Running / not-running glyph** — the icon for each state.
 - **Running / not-running color** — the colour for each state.
+
+## Status fields read when present
+
+The panel works with the app's status schema 2 as released. A later app can
+improve it by adding these optional fields to `wall-in-one ctl status`.
+`status_version` stays 2: every field is additive, and leaving one out keeps
+today's behavior.
+
+| Field | Type | Used for | Without it |
+|---|---|---|---|
+| `displays[].entry_name` | string | the wallpaper's name on its card and in the bar | the still's file name without its extension and `-still` suffix; a generated `video-<hash>` still has no name, so the playlist name is shown |
+| `displays[].thumbnail` | absolute path to a small image, about 192×108 | the card's picture | the full-size still |
+| `displays[].until` | string, local `HH:MM` | "from schedule until 18:00" | no end time |
+| `displays[].next_change_in_s` | integer seconds | "Next in 12 min", aged between polls | no countdown |
+| `playlists[].cover_thumbnails` | up to four absolute paths; the first is shown | playlist covers | a playlist icon |
+| `open_pages` | list of strings | deeper `ctl open` pages | today's pages |
+
+`until` is shown for every reason except your pick. "Not changing" is shown
+whenever automatic changes are off, with or without `next_change_in_s`.
+
+The panel only sends these `open_pages` entries. Each has a fallback every
+app accepts:
+
+| Page | Opened by | Fallback |
+|---|---|---|
+| `library:problems` | **Review** on the skipped-wallpapers banner | `browse` |
+| `settings:battery` | **Battery settings** | `settings` |
+| `settings:log` | **Open app** on an error banner | the main window |
