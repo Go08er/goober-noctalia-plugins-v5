@@ -53,14 +53,16 @@ per-display inventory. The panel never calls nonexistent runtime `playlists`,
 `schedule`, or `displays` listing verbs and does not need the GTK app to be
 running. Actions for one display use `wall-in-one ctl on <connector> <verb>`.
 
-The plugin starts the service when its singleton entry loads. Without an
-explicit executable override, if the packaged
-systemd user unit is available, `systemctl --user start wall-in-one.service`
-owns its lifetime. When the unit is absent, the plugin runs
+The plugin starts the service when its singleton entry loads and keeps it up
+(see [Keeping the service up](#keeping-the-service-up)). Without an explicit
+executable override, the packaged systemd user unit owns its lifetime: the
+plugin runs `systemctl --user start wall-in-one.service` only once systemd has
+stopped trying. An absent unit is reported as not installed and a masked one as
+turned off; neither is started, and no competing detached process is launched.
+An explicit executable override, or a system without `systemctl`, runs
 `wall-in-one --service-startup-prepare` and `wall-in-one-service --check-config`
-before starting `wall-in-one-service --wait-for-config` directly. A failed,
-masked, or still-starting unit is reported; it does not trigger a competing
-detached process. An explicit executable override deliberately uses its sibling
+before starting `wall-in-one-service --wait-for-config` directly. An override
+deliberately uses its sibling
 runtime directly, even if a unit is installed; it does not start a potentially
 different installed package. That detached runtime is not supervised by systemd.
 The older Python
@@ -89,6 +91,40 @@ Failed saves are logged without clearing runtime state. Unchanged reports retry
 after five minutes; a changed report set or runtime/configuration generation can
 retry sooner.
 
+### Keeping the service up
+
+When `ctl status` finds nothing listening, the companion asks systemd why
+(`systemctl --user show wall-in-one.service`) and acts on the answer. The panel
+shows a status line, never a Start button:
+
+| Unit state | Panel says | The companion |
+|---|---|---|
+| starting, stopping, or restarting itself (`activating`, `auto-restart`) | Starting… | waits; systemd is on it |
+| stopped or failed for any other reason | Restarting in 15 s… | starts it after 5 s, then 15 s, 60 s and every 5 minutes; a run of two minutes resets that |
+| failed with exit 78 (configuration) in the runtime or its preflight | the error, with **Open Wall-in-One**; trying again in 5 min | starts it only every 5 minutes, since only the preflight's recompile can fix it |
+| `start-limit-hit` | keeps stopping; trying again in 5 min | runs `systemctl --user reset-failed` and starts it, only every 5 minutes |
+| not found | not installed | nothing |
+| masked | turned off | nothing |
+
+The unit restarts itself after crashes and gives up after five starts in 60
+seconds. The companion never starts it while systemd is still trying, and its
+own pacing allows at most three starts in any minute.
+
+Before every start, the companion checks whether the app holds one of its
+upgrade or migration locks: the runtime's singleton guard
+(`$XDG_RUNTIME_DIR/wall-in-one-runtime.sock.lock`), the deployed-upgrade lock,
+or the profile migration lock (both in `~/.local/state/wall-in-one/`). It reads
+`/proc/locks` without taking a lock, as the app's own checks do. While a lock
+is held, the panel says Wall-in-One is updating, nothing is started, and it
+looks again every 5 seconds. If it cannot tell, it starts at most once every 5
+minutes. These locks only cover the upgrade itself. Between stopping the service
+for an update and the upgrade starting, nothing is held, so the companion would
+start it again: follow the update guide and disable the companion first.
+
+With an executable override, or without `systemctl`, the companion is the only
+supervisor: it restarts the direct runtime on the same schedule, and a
+preflight exit 78 is retried every 5 minutes.
+
 ## Requirements
 
 - `wall-in-one` — the application itself
@@ -101,6 +137,10 @@ retry sooner.
   package. Earlier status-schema-1 app builds are incompatible; follow the app's
   [migration guide](https://github.com/Go08er/wall-in-one/blob/main/docs/migrating.md)
   before enabling this companion.
+- `stat` and `awk` (coreutils and any awk), which read the app's upgrade and
+  migration locks from `/proc/locks` without taking them. Without them the
+  companion cannot tell whether an upgrade is running and restarts the
+  service only once every five minutes.
 - Noctalia 5.2 or newer (plugin API 32). On an older host, the catalog's
   release row installs companion 0.1.3 (API 17) instead.
 
@@ -121,12 +161,13 @@ a running Rust service that accepts runtime configuration schema 5; schema 4
 remains supported without the battery option. Status schema 2 alone does not
 prove battery support.
 
-When `systemctl` is available, the plugin uses it to prefer the app's packaged
-user unit. It is optional when no user unit is installed. A missing unit or an
-explicit executable override uses the same migration/validation preflight
-before starting a detached runtime. Startup errors appear as a banner in the
-panel; use **Open Wall-in-One** to complete configuration if no library is
-selected.
+When `systemctl` is available, the plugin starts and keeps up the app's
+packaged user unit; on a systemd system without that unit it reports the
+service as not installed rather than starting a second, unsupervised one. An
+explicit executable override, or a system without `systemctl`, uses the same
+migration/validation preflight before starting a detached runtime. Startup
+errors appear as a banner in the panel; use **Open Wall-in-One** to complete
+configuration if no library is selected.
 
 Install the app first. It is a Nix flake:
 
@@ -172,19 +213,19 @@ The panel is the app's player bar, unfolded, and uses the same words:
 - **Playlists.** Choosing one sends `playlist-use <id>` for the chosen scope.
   Playlists on screen are highlighted, with the displays they are on.
 - **Banners.** There is one per condition, each with one action:
-  - the service isn't running: **Start**;
-  - a start or control call failed: **Try again**;
-  - a playback error: **Open app**;
+  - a configuration the service can't start with, or an unreadable status:
+    **Open Wall-in-One**;
+  - a playback error or a failed command: **Open app**;
   - status unavailable: **Refresh**;
   - animations paused on battery: **Battery settings**;
   - wallpapers skipped after playback problems: **Review**.
 - **Footer.** Library, Playlists, Schedule and Displays open the app on that
   page with `wall-in-one ctl open`.
 
-Opening the panel only refreshes the status. **Start** starts a stopped
-service, as does the play button, which then reads "Start the wallpaper
-service". Looking never starts it. The plugin still starts the service when it
-loads.
+Opening the panel only refreshes the status. The companion starts the service
+when it loads and keeps it up, so a stopped service shows a status line such
+as "Restarting in 15 s…" or "Wall-in-One is updating", never a Start button.
+See [Keeping the service up](#keeping-the-service-up).
 
 When the app's **Stop animations on battery** option is enabled, a banner says
 so. It does not change your chosen playlist, manual playback state, or

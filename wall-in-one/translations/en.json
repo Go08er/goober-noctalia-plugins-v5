@@ -19,10 +19,7 @@
       "review": "Review",
       "skipped_many": "{count} wallpapers are being skipped after playback problems",
       "skipped_one": "1 wallpaper is being skipped after a playback problem",
-      "stale": "Status unavailable, showing the last known state",
-      "start": "Start",
-      "stopped": "The wallpaper service isn't running, so nothing changes on schedule",
-      "try_again": "Try again"
+      "stale": "Status unavailable, showing the last known state"
     },
     "card": {
       "last_stays": "Your last wallpaper stays on screen",
@@ -38,6 +35,24 @@
       "timing": "{state} · {timing}"
     },
     "close": "Close",
+    "life": {
+      "checking": "Checking the wallpaper service…",
+      "config_error": "The wallpaper service can't start",
+      "disabled": "The wallpaper service is turned off",
+      "disabled_detail": "wall-in-one.service is masked. Unmask it to let the companion start it.",
+      "minutes": "{count} min",
+      "not_installed": "The wallpaper service isn't installed",
+      "not_installed_detail": "Install Wall-in-One with its user service, or set the executable in the plugin settings.",
+      "restarting": "The wallpaper service stopped",
+      "restarting_in": "Restarting in {time}…",
+      "restarting_now": "Restarting…",
+      "retrying_in": "Trying again in {time}…",
+      "seconds": "{count} s",
+      "start_limit": "The wallpaper service keeps stopping",
+      "unit_unavailable": "The wallpaper service can't be started",
+      "updating": "Wall-in-One is updating",
+      "updating_detail": "The service starts again when the update is done."
+    },
     "links": {
       "displays": "Displays",
       "library": "Library",
@@ -60,13 +75,19 @@
       "all": "All displays"
     },
     "summary": {
+      "config_error": "Can't start the wallpaper service",
       "different": "Different on each display",
+      "disabled": "Wallpaper service turned off",
+      "not_installed": "Wallpaper service not installed",
       "nothing": "No wallpaper on screen",
       "paused": "Paused · {reason}",
+      "restarting": "Restarting…",
       "stale": "Status unavailable · last known",
+      "start_limit": "Wallpaper service keeps stopping",
       "starting": "Starting…",
       "still_only": "Still only · {reason}",
-      "stopped": "Wallpaper service isn't running"
+      "unit_unavailable": "Wallpaper service unavailable",
+      "updating": "Wall-in-One is updating"
     },
     "title": "Wall-in-One",
     "transport": {
@@ -77,8 +98,7 @@
       "play_all": "Play on all displays",
       "previous": "Previous wallpaper",
       "resume": "Resume animation",
-      "shuffle": "Shuffle the order",
-      "start": "Start the wallpaper service"
+      "shuffle": "Shuffle the order"
     }
   },
   "reason": {
@@ -113,6 +133,8 @@
     }
   },
   "state": {
+    "config_error": "The wallpaper service can't start with the current configuration.",
+    "lock_unknown": "Can't tell whether Wall-in-One is updating, so the service is restarted less often.",
     "status_unavailable": "Status unavailable. Wall-in-One may be starting, busy, or unresponsive.",
     "last_known": "Last known state",
     "failed": "The wall-in-one control command failed.",
@@ -127,17 +149,21 @@
     "timed_out": "Wall-in-One did not answer its control socket in time."
   },
   "widget": {
+    "cannot_start": "Can't start",
+    "disabled": "Turned off",
     "display_line": "{display}: {name} · {reason}",
     "gestures": "Click to open the controls.",
     "mixed": "Playback differs by display",
     "motion_stopped": "Animation stopped; the still stays on screen",
+    "not_installed": "Not installed",
     "nothing_applied": "No wallpaper applied",
     "paused": "Paused",
     "playing": "Playing",
+    "restarting": "Restarting…",
     "starting": "Starting…",
     "status_unavailable": "Status unavailable",
     "stopped": "Not running",
-    "stopped_hint": "Open the controls to start the wallpaper service.",
-    "title": "Wall-in-One"
+    "title": "Wall-in-One",
+    "updating": "Updating…"
   }
 }

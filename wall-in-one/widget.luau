@@ -88,20 +88,42 @@ local function nowLines()
     return lines
 end
 
+-- The bar's word for a runtime that is not answering, by keep-alive state.
+local LIFECYCLE_TEXT = {
+    checking = "widget.starting",
+    starting = "widget.starting",
+    restarting = "widget.restarting",
+    ["start-limit"] = "widget.restarting",
+    updating = "widget.updating",
+    ["config-error"] = "widget.cannot_start",
+    ["unit-unavailable"] = "widget.cannot_start",
+    ["not-installed"] = "widget.not_installed",
+    disabled = "widget.disabled",
+}
+
+local function lifecycleText()
+    if starting() then
+        return noctalia.tr("widget.starting")
+    end
+    local key = LIFECYCLE_TEXT[if type(state) == "table" then tostring(state.lifecycle or "") else ""]
+    return noctalia.tr(key or "widget.stopped")
+end
+
 local function tooltip()
     if type(state) == "table" and state.stale == true then
         return noctalia.tr("widget.title") .. "\n" .. noctalia.tr("state.status_unavailable")
             .. (if running() then "\n" .. noctalia.tr("state.last_known") .. ": " .. tostring(state.showing or "") else "")
     end
     if not running() then
-        if starting() then
-            return noctalia.tr("widget.title") .. "\n" .. noctalia.tr("widget.starting")
-        end
         local detail = if type(state) == "table" then tostring(state.error or "") else ""
-        if detail ~= "" then
-            return noctalia.tr("widget.title") .. "\n" .. detail
+        if detail == "" and type(state) == "table" then
+            detail = tostring(state.lifecycleDetail or "")
         end
-        return noctalia.tr("widget.title") .. "\n" .. noctalia.tr("widget.stopped_hint")
+        local lines = { noctalia.tr("widget.title"), lifecycleText() }
+        if detail ~= "" then
+            table.insert(lines, detail)
+        end
+        return table.concat(lines, "\n")
     end
 
     local lines = { noctalia.tr("widget.title") }
@@ -136,9 +158,7 @@ local function render()
         then noctalia.tr("widget.status_unavailable")
         elseif running()
         then shorten(tostring(state.showing or ""))
-        elseif starting()
-        then noctalia.tr("widget.starting")
-        else noctalia.tr("widget.stopped")
+        else lifecycleText()
     local mode = tostring(widgetCfg("display_mode") or "always")
     if mode == "icon_only" or (mode == "on_hover" and not hovered) then
         text = ""

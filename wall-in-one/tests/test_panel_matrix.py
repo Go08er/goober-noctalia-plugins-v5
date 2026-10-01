@@ -116,9 +116,10 @@ SERVICE_HOST = r"""
 local calls, intervals, logs, watchers = {}, {}, {}, {}
 local states = {}
 local now = 100
-local configuredBinary = "/fake/bin/wall-in-one"
-local configuredRuntime = "/fake/bin/wall-in-one-service"
-local systemctlAvailable = false
+-- The packaged installation: no executable override, a user unit.
+local configuredBinary = ""
+local systemctlAvailable = true
+local env = { HOME = "/home/tester", XDG_RUNTIME_DIR = "/run/user/1000" }
 local fixtureStatus = nil
 local os = { time = function() return now end }
 local noctalia = {
@@ -129,10 +130,11 @@ local noctalia = {
     end,
     string = { trim = function(value) return string.match(tostring(value), "^%s*(.-)%s*$") end },
     expandPath = function(path) return path end,
-    fileExists = function(path) return path == configuredBinary or path == configuredRuntime end,
+    getenv = function(name) return env[name] end,
+    fileExists = function(_path) return false end,
     commandExists = function(name)
         if name == "systemctl" then return systemctlAvailable end
-        return false
+        return name == "wall-in-one" or name == "wall-in-one-service"
     end,
     json = {
         decode = function(raw)
@@ -159,28 +161,83 @@ local noctalia = {
 """
 
 SERVICE_RUN = r"""
-local function complete(result)
-    local call = calls[#calls]
-    assert(type(call.callback) == "function", "no pending callback for " .. call.command)
-    call.callback(result)
-end
 local healthy = { timedOut = false, exitCode = 0, stdout = "RUNTIME_STATUS", stderr = "" }
--- Loading the plugin probes a healthy runtime, so nothing is launched.
+local LOCK_INDEX = ({ ["runtime-guard"] = 1, ["deployed-upgrade"] = 2, ["profile"] = 3 })[LOCK or ""]
+local starts = 0
+-- The runtime answers until the fixture takes over.
+local statusExit = 0
+-- Answers a call as the fixture's fake app, fake systemctl and real locks.
+local function respond(command)
+    if string.find(command, "ctl status", 1, true) then
+        if statusExit == 0 then return healthy end
+        return { timedOut = false, exitCode = statusExit, stdout = "", stderr = STDERR }
+    elseif string.find(command, "systemctl --user show", 1, true) then
+        return { timedOut = false, exitCode = 0, stdout = UNIT_TEXT, stderr = "" }
+    elseif string.find(command, "wall-in-one-lock-probe", 1, true) then
+        local lines = {}
+        for index = 1, 3 do
+            table.insert(lines, if index == LOCK_INDEX then "F " .. (4000 + index) .. " /home" else "F -")
+        end
+        table.insert(lines, "M 0:40 /home")
+        if LOCK_INDEX ~= nil then
+            table.insert(lines, "L 00:28:" .. (4000 + LOCK_INDEX) .. " 4242")
+        end
+        return { timedOut = false, exitCode = 0, stdout = table.concat(lines, "\n") .. "\n", stderr = "" }
+    elseif string.find(command, "systemctl --user start", 1, true) then
+        starts += 1
+        return START_RESULT
+    end
+    return { timedOut = false, exitCode = 0, stdout = "", stderr = "" }
+end
+local answered = {}
+local function pending()
+    for index = #calls, 1, -1 do
+        if calls[index].callback ~= nil and not answered[index] then return index end
+    end
+    return nil
+end
+local function drain()
+    local index = pending()
+    while index ~= nil do
+        answered[index] = true
+        calls[index].callback(respond(calls[index].command))
+        index = pending()
+    end
+end
+-- Loading the plugin probes a healthy runtime, so nothing is started.
 fixtureStatus = BEFORE_STATUS
-complete(healthy)
-assert(states[STATE_KEY].running == true)
+drain()
+assert(states[STATE_KEY].running == true and starts == 0)
 fixtureStatus = FIXTURE_STATUS or BEFORE_STATUS
-update()
-complete({ timedOut = false, exitCode = EXIT, stdout = if EXIT == 0 then "RUNTIME_STATUS" else "", stderr = STDERR })
-if LAUNCH then
-    -- What the panel's Start sends. The executable override must keep the
-    -- whole start on the configured (fake) binaries even with systemctl
-    -- present, never the user's systemd session.
-    systemctlAvailable = true
-    watchers[COMMAND_KEY]({ verb = "launch", sequence = 1 })
-    complete({ timedOut = false, exitCode = 0, stdout = "", stderr = "" })
-    complete({ timedOut = false, exitCode = 0, stdout = "", stderr = "" })
-    complete({ timedOut = false, exitCode = 3, stdout = "", stderr = "" })
+statusExit = EXIT
+if SETTLE == nil then
+    update()
+    drain()
+else
+    -- A stopped runtime: the next poll notices, then look now, as the VM
+    -- does, and let the keep-alive run until it reaches the state to capture.
+    update()
+    drain()
+    onIpc("launch", nil)
+    drain()
+    for _ = 1, 120 do
+        if states[STATE_KEY].lifecycle == SETTLE and starts >= STARTS
+            and (SETTLE ~= "restarting" or states[STATE_KEY].restartAt > now) then
+            break
+        end
+        now += 1
+        update()
+        drain()
+    end
+    assert(states[STATE_KEY].lifecycle == SETTLE, "settled in " .. tostring(states[STATE_KEY].lifecycle))
+    assert(starts == STARTS, "started " .. starts .. " times")
+end
+for index, call in ipairs(calls) do
+    assert(not string.find(call.command, "systemctl", 1, true)
+        or string.find(call.command, "systemctl --user show wall-in-one.service", 1, true)
+        or string.find(call.command, "systemctl --user start wall-in-one.service", 1, true)
+        or string.find(call.command, "systemctl --user reset-failed wall-in-one.service", 1, true),
+        "unexpected systemctl call: " .. call.command)
 end
 """
 
@@ -191,6 +248,7 @@ local tree, closed = nil, 0
 local existing = {}
 for _, path in ipairs(EXISTING) do existing[path] = true end
 local os = { time = function() return MENU.observedAt or 0 end }
+local ticks = {}
 local noctalia = {
     tr = translate,
     getConfig = function(key)
@@ -217,6 +275,7 @@ end })
 local panel = {
     render = function(value) tree = value end,
     close = function() closed += 1 end,
+    setWantsSecondTicks = function(wanted) table.insert(ticks, wanted) end,
 }
 local barText, barTooltip = "", ""
 local barWidget = setmetatable({
@@ -371,28 +430,29 @@ SERVICE_CHECKS: dict[str, str] = {
         assert(menu.displays[2].rendererFailed and menu.displays[2].error ~= "")
         assert(not menu.displays[1].rendererFailed)
     """,
-    "service-down": r"""
-        local state, menu = states[STATE_KEY], states[MENU_KEY]
-        assert(not state.running and not state.launching and state.error == "")
-        assert(#menu.displays == 0 and #menu.playlists == 0)
-        for _, call in ipairs(calls) do
-            assert(not string.find(call.command, "--service-startup-prepare", 1, true), "a poll started the service")
-        end
-    """,
     "starting": r"""
-        assert(states[STATE_KEY].launching == true)
-        local seen = {}
+        assert(not states[STATE_KEY].running and states[STATE_KEY].lifecycle == "starting")
+        assert(states[STATE_KEY].restartAt == 0, "systemd is on it; no plugin start is planned")
+        assert(#states[MENU_KEY].displays == 0)
+    """,
+    "restarting": r"""
+        local state = states[STATE_KEY]
+        assert(state.lifecycle == "restarting" and state.restartAt == now + 15, tostring(state.restartAt - now))
+    """,
+    "config-error": r"""
+        local state = states[STATE_KEY]
+        assert(state.lifecycle == "config-error" and state.restartAt == now + 300)
+        assert(state.lifecycleDetail == "The wallpaper service can't start with the current configuration.")
+    """,
+    "updating": r"""
+        local state = states[STATE_KEY]
+        assert(state.lifecycle == "updating")
+        assert(state.lifecycleDetail == "/home/tester/.local/state/wall-in-one/.deployed-upgrade-v1.json.mutation.lock")
+    """,
+    "not-installed": r"""
+        assert(states[STATE_KEY].lifecycle == "not-installed" and states[STATE_KEY].restartAt == 0)
         for _, call in ipairs(calls) do
-            assert(not string.find(call.command, "systemctl", 1, true), "start reached systemctl: " .. call.command)
-            table.insert(seen, call.command)
-        end
-        local joined = table.concat(seen, "\n")
-        for _, expected in ipairs({
-            "'/fake/bin/wall-in-one' --service-startup-prepare",
-            "'/fake/bin/wall-in-one-service' --check-config",
-            "'/fake/bin/wall-in-one-service' --wait-for-config",
-        }) do
-            assert(string.find(joined, expected, 1, true), "start did not run " .. expected)
+            assert(not string.find(call.command, "wall-in-one-lock-probe", 1, true), "probed an absent unit")
         end
     """,
 }
@@ -537,22 +597,44 @@ PANEL_CHECKS: dict[str, str] = {
         click(button("Open app"))
         sent("open-app", nil, nil)
     """,
-    "service-down": r"""
-        assert(hasText("The wallpaper service isn't running, so nothing changes on schedule"))
-        assert(hasText("Wallpaper service isn't running"), "header")
-        assert(#all(function(n) return type(n.props.key) == "string" and string.sub(n.props.key, 1, 5) == "card-" end) == 0)
-        assert(hasText("Playlists appear when the service is running."))
-        assert(tooltip("Next wallpaper").props.enabled == false)
-        click(button("Start"))
-        sent("launch", nil, nil)
-        click(tooltip("Start the wallpaper service"))
-        sent("launch", nil, nil)
-    """,
     "starting": r"""
         assert(hasText("Starting…") and hasText("Starting the wallpaper service…"))
         assert(hasText("Your last wallpaper stays on screen"))
         assert(#all(function(n) return type(n.props.key) == "string" and string.sub(n.props.key, 1, 7) == "banner-" end) == 0)
-        assert(tooltip("Start the wallpaper service").props.enabled == false, "no second start while starting")
+        assert(tooltip("Resume animation").props.enabled == false, "no playback while it starts")
+        assert(tooltip("Next wallpaper").props.enabled == false)
+        assert(not anyTextContains("Start ") and not hasText("Start"), "nothing asks the user to start it")
+        assert(hasText("Playlists appear when the service is running."))
+    """,
+    "restarting": r"""
+        assert(hasText("Restarting in 15 s…"), "the header counts down")
+        assert(hasText("The wallpaper service stopped"))
+        assert(#all(function(n) return type(n.props.key) == "string" and string.sub(n.props.key, 1, 7) == "banner-" end) == 0)
+        assert(ticks[#ticks] == true, "a countdown asks for second ticks")
+        os.time = function() return MENU.observedAt + 14 end
+        update()
+        assert(hasText("Restarting in 1 s…"), "the countdown moves between polls")
+        os.time = function() return MENU.observedAt + 30 end
+        update()
+        assert(hasText("Restarting…") and ticks[#ticks] == false)
+    """,
+    "config-error": r"""
+        assert(hasText("The wallpaper service can't start with the current configuration."))
+        assert(hasText("The wallpaper service can't start") and hasText("Trying again in 5 min…"))
+        click(button("Open Wall-in-One"))
+        sent("open-app", nil, nil)
+        assert(closed == 1)
+    """,
+    "updating": r"""
+        assert(hasText("Wall-in-One is updating"))
+        assert(hasText("The service starts again when the update is done."))
+        assert(#all(function(n) return type(n.props.key) == "string" and string.sub(n.props.key, 1, 7) == "banner-" end) == 0)
+    """,
+    "not-installed": r"""
+        assert(hasText("The wallpaper service isn't installed"))
+        assert(hasText("Install Wall-in-One with its user service, or set the executable in the plugin settings."))
+        assert(hasText("Wallpaper service not installed"))
+        assert(ticks[#ticks] ~= true, "nothing to count down to")
     """,
 }
 
@@ -571,11 +653,18 @@ WIDGET_CHECKS: dict[str, str] = {
         assert(string.find(barTooltip, "Playback differs by display", 1, true))
         assert(not string.find(barTooltip, "following", 1, true))
     """,
-    "service-down": r"""
-        assert(barText == "Not running")
-    """,
     "starting": r"""
         assert(barText == "Starting…")
+    """,
+    "restarting": r"""
+        assert(barText == "Restarting…")
+    """,
+    "updating": r"""
+        assert(barText == "Updating…")
+        assert(string.find(barTooltip, "deployed-upgrade", 1, true))
+    """,
+    "not-installed": r"""
+        assert(barText == "Not installed")
     """,
     "stale": r"""
         assert(barText == "Status unavailable")
@@ -631,8 +720,23 @@ class PanelFixtureMatrix(unittest.TestCase):
             + f"\nlocal EXIT = {int(fixture['exit'])}"
             + "\nlocal STDERR = "
             + to_luau(fixture.get("stderr", ""))
-            + "\nlocal LAUNCH = "
-            + ("true" if fixture.get("launch") else "false")
+            + "\nlocal UNIT_TEXT = "
+            + to_luau(companion_fixtures.unit_text(fixture.get("unit") or companion_fixtures.unit("active")))
+            + "\nlocal START_RESULT = "
+            + to_luau(
+                {
+                    "timedOut": False,
+                    "exitCode": (fixture.get("start") or {}).get("exit", 0),
+                    "stdout": "",
+                    "stderr": (fixture.get("start") or {}).get("stderr", ""),
+                }
+            )
+            + "\nlocal LOCK = "
+            + to_luau(fixture.get("lock"))
+            + "\nlocal SETTLE = "
+            + to_luau((fixture.get("settle") or {}).get("lifecycle"))
+            + "\nlocal STARTS = "
+            + str((fixture.get("settle") or {}).get("starts", 0))
             + "\n"
             + run
             + textwrap.dedent(SERVICE_CHECKS[name])

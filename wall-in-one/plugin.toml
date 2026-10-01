@@ -8,7 +8,7 @@ icon = "library-photo"
 description = "Launch and control the Wall-in-One wallpaper app from Noctalia."
 deprecated = false
 tags = ["bar", "panel", "service", "theming", "utility", "video", "wallpaper"]
-dependencies = ["wall-in-one"]
+dependencies = ["wall-in-one", "stat", "awk"]
 
 # Both settings belong to the singleton service: it owns the only process that
 # talks to the app, so a second bar placement must not be able to poll at a

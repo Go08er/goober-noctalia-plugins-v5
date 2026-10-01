@@ -5,6 +5,13 @@ snapshot on exit 0, exit 3 when nothing is listening, or exit 75 while the
 runtime is busy. `@MEDIA@` stands for the directory holding the pictures;
 the VM preview generates them, and the mock host substitutes a fake path.
 
+When nothing is listening, `unit` is what `systemctl --user show
+wall-in-one.service` reports, `start` is what `systemctl --user start` does,
+and `lock` names an app lock some process holds (see lib/keepalive.luau).
+`settle` is the keep-alive state to capture, after `starts` start attempts.
+The fake systemctl in the VM and the mock host both read these; neither
+ever reaches a real user manager.
+
 Fields marked Release 2 (`entry_name`, `thumbnail`, `until`,
 `next_change_in_s`, `cover_thumbnails`, `open_pages`) are not sent by any
 released app yet. Only `two-outputs` carries them, so the other fixtures
@@ -273,6 +280,45 @@ def _skipped() -> dict[str, Any]:
     )
 
 
+def unit(
+    active: str = "inactive",
+    result: str = "success",
+    *,
+    load: str = "loaded",
+    sub: str | None = None,
+    main: int = 0,
+    pre: int = 0,
+) -> dict[str, Any]:
+    """`systemctl show` properties, as the keep-alive parses them."""
+    substate = sub or {"active": "running", "activating": "start-pre", "failed": "failed"}.get(active, "dead")
+    return {
+        "LoadState": load,
+        "ActiveState": active,
+        "SubState": substate,
+        "Result": result,
+        "ExecMainStatus": main,
+        "ExecStartPre": [
+            "{ path=wall-in-one ; argv[]=wall-in-one --service-startup-prepare ; code=exited ; status=0 }",
+            "{ path=wall-in-one-service ; argv[]=wall-in-one-service --check-config ; code=exited ; "
+            f"status={pre} }}",
+        ],
+    }
+
+
+def unit_text(properties: dict[str, Any]) -> str:
+    lines = []
+    for key, value in properties.items():
+        for item in value if isinstance(value, list) else [value]:
+            lines.append(f"{key}={item}")
+    return "\n".join(lines) + "\n"
+
+
+START_FAILED = {
+    "exit": 1,
+    "stderr": "Job for wall-in-one.service failed because the control process exited with error code.",
+}
+
+
 # Ordered as the VM preview captures them. "stale" follows a healthy
 # two-display snapshot because a stale panel keeps the last good one.
 FIXTURES: dict[str, dict[str, Any]] = {
@@ -316,18 +362,43 @@ FIXTURES: dict[str, dict[str, Any]] = {
         "exit": 0,
         "status": _error(),
     },
-    "service-down": {
-        "title": "Service not running",
-        "exit": 3,
-        "stderr": "error: Wall-in-One is not running",
-    },
     "starting": {
-        "title": "Starting the service",
+        "title": "Starting: systemd is running the unit's preflight",
         "exit": 3,
         "stderr": "error: Wall-in-One is not running",
-        # Press Start: the service's launch path runs, while status still
-        # finds nothing listening.
-        "launch": True,
+        "unit": unit("activating"),
+        "settle": {"lifecycle": "starting", "starts": 0},
+    },
+    "restarting": {
+        "title": "Stopped; restarting with backoff after a failed start",
+        "exit": 3,
+        "stderr": "error: Wall-in-One is not running",
+        "unit": unit("failed", "exit-code", main=1),
+        "start": START_FAILED,
+        "settle": {"lifecycle": "restarting", "starts": 1},
+    },
+    "config-error": {
+        "title": "The configuration stops the unit (exit 78)",
+        "exit": 3,
+        "stderr": "error: Wall-in-One is not running",
+        "unit": unit("failed", "exit-code", pre=78),
+        "start": START_FAILED,
+        "settle": {"lifecycle": "config-error", "starts": 0},
+    },
+    "updating": {
+        "title": "The app's upgrade holds its locks; no restart",
+        "exit": 3,
+        "stderr": "error: Wall-in-One is not running",
+        "unit": unit("inactive"),
+        "lock": "deployed-upgrade",
+        "settle": {"lifecycle": "updating", "starts": 0},
+    },
+    "not-installed": {
+        "title": "No user unit: not installed, never started",
+        "exit": 3,
+        "stderr": "error: Wall-in-One is not running",
+        "unit": unit("inactive", load="not-found"),
+        "settle": {"lifecycle": "not-installed", "starts": 0},
     },
 }
 
@@ -350,6 +421,9 @@ def main(argv: list[str]) -> int:
         if fixture.get("status") is not None:
             # What the fake `ctl status` prints, one line like the runtime.
             (output / f"{name}.status").write_text(json.dumps(fixture["status"]) + "\n", encoding="utf-8")
+        # What the fake `systemctl --user show` prints; a healthy runtime's
+        # unit is simply active.
+        (output / f"{name}.unit").write_text(unit_text(fixture.get("unit") or unit("active")), encoding="utf-8")
     (output / "order").write_text("\n".join(fixtures) + "\n", encoding="utf-8")
     return 0
 

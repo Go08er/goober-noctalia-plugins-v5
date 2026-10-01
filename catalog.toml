@@ -24,7 +24,7 @@ description = "Launch and control the Wall-in-One wallpaper app from Noctalia."
 deprecated = false
 plugin_api = 32
 tags = ["bar", "panel", "service", "theming", "utility", "video", "wallpaper"]
-dependencies = ["wall-in-one"]
+dependencies = ["wall-in-one", "stat", "awk"]
 
 # Hosts below API 32 (Noctalia 5.1 and older) keep the last release written
 # for them: companion 0.1.3 at API 17.

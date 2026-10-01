@@ -127,16 +127,105 @@ local function commonPlayback()
     return shared or "playing"
 end
 
+-- What the panel says while the runtime is not answering. The service keeps
+-- it up; nothing here is a call to action. `wait` names the countdown text.
+local LIFECYCLE = {
+    checking = { glyph = "loader", summary = "panel.summary.starting", title = "panel.life.checking" },
+    starting = { glyph = "loader", summary = "panel.summary.starting", title = "panel.card.starting" },
+    restarting = {
+        glyph = "refresh",
+        summary = "panel.summary.restarting",
+        title = "panel.life.restarting",
+        wait = "panel.life.restarting_in",
+    },
+    updating = {
+        glyph = "package",
+        summary = "panel.summary.updating",
+        title = "panel.life.updating",
+        subtitle = "panel.life.updating_detail",
+    },
+    ["config-error"] = {
+        glyph = "alert-circle",
+        summary = "panel.summary.config_error",
+        title = "panel.life.config_error",
+        wait = "panel.life.retrying_in",
+    },
+    ["start-limit"] = {
+        glyph = "alert-triangle",
+        summary = "panel.summary.start_limit",
+        title = "panel.life.start_limit",
+        wait = "panel.life.retrying_in",
+    },
+    ["not-installed"] = {
+        glyph = "package-off",
+        summary = "panel.summary.not_installed",
+        title = "panel.life.not_installed",
+        subtitle = "panel.life.not_installed_detail",
+    },
+    disabled = {
+        glyph = "ban",
+        summary = "panel.summary.disabled",
+        title = "panel.life.disabled",
+        subtitle = "panel.life.disabled_detail",
+    },
+    ["unit-unavailable"] = {
+        glyph = "alert-triangle",
+        summary = "panel.summary.unit_unavailable",
+        title = "panel.life.unit_unavailable",
+    },
+}
+
+local function lifecycleInfo()
+    if starting() then
+        return LIFECYCLE.starting
+    end
+    return LIFECYCLE[tostring(field("lifecycle") or "")] or LIFECYCLE.checking
+end
+
+-- Seconds until the service's next start attempt, or nil.
+local function secondsToRestart()
+    local at = tonumber(field("restartAt")) or 0
+    if at <= 0 then
+        return nil
+    end
+    return math.max(0, at - os.time())
+end
+
+-- "15 s", "4 min".
+local function duration(seconds)
+    if seconds < 60 then
+        return noctalia.tr("panel.life.seconds", { count = math.max(1, seconds) })
+    end
+    return noctalia.tr("panel.life.minutes", { count = math.ceil(seconds / 60) })
+end
+
+-- The card's second line. A countdown lives on the header's status line, so
+-- a waiting state's card only reassures.
+local function lifecycleSubtitle(info)
+    if info.wait ~= nil then
+        return noctalia.tr("panel.card.last_stays")
+    end
+    if info.subtitle ~= nil then
+        return noctalia.tr(info.subtitle)
+    end
+    local detail = tostring(field("lifecycleDetail") or "")
+    return if detail ~= "" then detail else noctalia.tr("panel.card.last_stays")
+end
+
 -- The header's one line, as in the app's player bar.
 local function summary()
     if stale() then
         return noctalia.tr("panel.summary.stale")
     end
-    if starting() then
-        return noctalia.tr("panel.summary.starting")
-    end
     if not running() then
-        return noctalia.tr("panel.summary.stopped")
+        local info = lifecycleInfo()
+        local seconds = secondsToRestart()
+        if info.wait ~= nil and seconds ~= nil and seconds > 0 then
+            return noctalia.tr(info.wait, { time = duration(seconds) })
+        elseif info.wait ~= nil then
+            return noctalia.tr("panel.life.restarting_now")
+        end
+        return noctalia.tr(info.summary)
     end
     local list = displays()
     if #list == 0 then
@@ -297,20 +386,11 @@ local function messageCard(key, glyph, title, subtitle)
 end
 
 local function cards()
-    if starting() then
-        return {
-            messageCard(
-                "starting",
-                "loader",
-                noctalia.tr("panel.card.starting"),
-                noctalia.tr("panel.card.last_stays")
-            ),
-        }
-    end
     if not running() and not stale() then
-        -- The banner and the header already say it; a third card would only
-        -- repeat them.
-        return {}
+        -- One status card: what the service is doing about it.
+        local info = lifecycleInfo()
+        local key = if starting() then "starting" else tostring(field("lifecycle") or "checking")
+        return { messageCard(key, info.glyph, noctalia.tr(info.title), lifecycleSubtitle(info)) }
     end
     local list = displays()
     if #list == 0 then
@@ -355,6 +435,10 @@ local function banner(spec)
 end
 
 local function runtimeProblem()
+    local failed = tostring(field("error") or "")
+    if failed ~= "" then
+        return failed
+    end
     local message = tostring(field("runtimeError") or "")
     if message ~= "" then
         return message
@@ -377,19 +461,28 @@ end
 local function banners()
     local result = {}
     if not running() and not starting() then
-        local controlError = tostring(field("error") or "")
-        -- A failed start or control call explains itself; otherwise the
-        -- service is simply not running.
-        table.insert(result, banner({
-            key = if controlError ~= "" then "error" else "stopped",
-            glyph = if controlError ~= "" then "alert-circle" else "power",
-            tone = if controlError ~= "" then "error" else nil,
-            message = if controlError ~= "" then controlError else noctalia.tr("panel.banner.stopped"),
-            action = noctalia.tr(if controlError ~= "" then "panel.banner.try_again" else "panel.banner.start"),
-            run = function()
-                send("launch", nil)
-            end,
-        }))
+        -- Restarting needs no banner: the service is already on it. A
+        -- configuration it cannot start with, or an unreadable status, is
+        -- something only the app can fix.
+        local message = tostring(field("error") or "")
+        if message == "" and field("lifecycle") == "config-error" then
+            message = tostring(field("lifecycleDetail") or "")
+            if message == "" then
+                message = noctalia.tr("state.config_error")
+            end
+        end
+        if message ~= "" then
+            table.insert(result, banner({
+                key = "error",
+                glyph = "alert-circle",
+                tone = "error",
+                message = message,
+                action = noctalia.tr("panel.open_app"),
+                run = function()
+                    openApp(nil, nil)
+                end,
+            }))
+        end
         return result
     end
     if starting() then
@@ -515,9 +608,7 @@ local function transportRow()
     local live = running()
     local playback, shuffleOn, cycleOn = scopedModes()
     local glyph, tooltip, verb = "player-play", "panel.transport.resume", "play"
-    if not live then
-        tooltip, verb = "panel.transport.start", "launch"
-    elseif playback == "playing" then
+    if live and playback == "playing" then
         glyph, tooltip, verb = "player-pause", "panel.transport.pause", "pause"
     elseif playback == "mixed" then
         -- Explicit play, never toggle: a half-paused pair must not flip into
@@ -537,13 +628,9 @@ local function transportRow()
             variant = "primary",
             controlSize = "lg",
             tooltip = noctalia.tr(tooltip),
-            enabled = live or not starting(),
+            enabled = live,
             onClick = function()
-                if verb == "launch" then
-                    send("launch", nil)
-                else
-                    act(verb)
-                end
+                act(verb)
             end,
         }),
         transportButton("next", "player-skip-forward", noctalia.tr("panel.transport.next"), live, false, function()
@@ -716,7 +803,18 @@ local function footer()
     return ui.row({ key = "footer", gap = 2, paddingH = 8, paddingV = 6 }, links)
 end
 
+-- A visible countdown needs a redraw each second; nothing else does.
+local ticking = false
+local function wantTicks(wanted)
+    if wanted ~= ticking then
+        ticking = wanted
+        panel.setWantsSecondTicks(wanted)
+    end
+end
+
 function render()
+    local seconds = secondsToRestart()
+    wantTicks(not running() and seconds ~= nil and seconds > 0)
     -- A display that went away, or a switch to mirrored mode, resets the
     -- scope rather than silently targeting nothing.
     if scope ~= "all" and scopedDisplay() == nil then
@@ -759,11 +857,20 @@ function render()
     }))
 end
 
+function update()
+    if ticking then
+        render()
+    end
+end
+
+function onClose()
+    wantTicks(false)
+end
+
 function onOpen(_context)
     state = noctalia.state.get(STATE_KEY)
     menu = noctalia.state.get(MENU_KEY)
-    -- Opening only refreshes. Starting a stopped service is the explicit
-    -- Start action, never a side effect of looking.
+    -- Opening only refreshes; the service starts and keeps up the runtime.
     send("status", nil)
     render()
 end
