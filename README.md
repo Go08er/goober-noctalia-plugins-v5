@@ -15,7 +15,7 @@ catalogs; add it as a custom Git source using one of the methods below.
 | Plugin | Version | Status |
 | --- | --- | --- |
 | `goober/hydra-update-examiner` | `0.4.1` | API 15 minimum, streamlined v5 settings |
-| `goober/wall-in-one` | `0.1.3` | **Pre-alpha, in testing.** API 17 minimum; launcher and thin client for the [Wall-in-One](https://github.com/Go08er/wall-in-one) app, which is also pre-alpha |
+| `goober/wall-in-one` | `0.2.0` | **Pre-alpha, in testing.** API 17 minimum; launcher and thin client for the [Wall-in-One](https://github.com/Go08er/wall-in-one) app, which is also pre-alpha |
 
 ## Repository layout
 
@@ -73,7 +73,7 @@ goober/wall-in-one
    URL above.
 3. Enable whichever plugins you want after the source finishes loading.
 4. Add their widgets from the bar picker. Wall-in-One's widget opens its
-   compact runtime-controls panel.
+   controls panel: the app's player bar, unfolded.
 
 The source name is only a local handle. `goober-v5` is used throughout this
 README so the CLI and configuration examples agree.
@@ -173,7 +173,7 @@ disable the Git source while developing if you want to avoid that ambiguity.
 
 ### Wall-in-One boundary
 
-Wall-in-One `0.1.3` is a thin client. Every wallpaper capability — library
+Wall-in-One `0.2.0` is a thin client. Every wallpaper capability — library
 scanning, still/video pairing, playlists, providers, palette generation, and
 the video renderer — belongs to the standalone
 [Wall-in-One](https://github.com/Go08er/wall-in-one) GTK4 application. The
@@ -246,7 +246,9 @@ headless Sway, software rendering, and
 deterministic command fixtures without touching the host Noctalia session or
 configuration. The original `vm-test` retains Hydra's render and glyph-picker
 coverage. The shared `vm-test-theme` checks live theme changes in both plugins'
-widgets and open panels. See `tests/vm/README.md` for details. This companion
+widgets and open panels. `nix build -L path:.#vm-preview-companion` renders the
+Wall-in-One panel in ten fixture states, dark and light, against a fake app.
+See `tests/vm/README.md` for details. This companion
 repository has no standalone Wall-in-One app/runtime VM; the application
 repository's release VM covers the app and runtime with its exact pinned plugin.
 
