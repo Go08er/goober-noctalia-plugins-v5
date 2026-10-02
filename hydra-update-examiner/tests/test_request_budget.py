@@ -316,11 +316,11 @@ class FixtureRun:
         self.baseline.write_bytes(BASELINE.read_bytes())
         self.baseline.chmod(0o755)
 
-    def set_gate(self, *, finished: bool) -> None:
+    def set_gate(self, *, finished: bool, buildstatus: int = 0) -> None:
         gate = {
             "id": 9191,
             "finished": 1 if finished else 0,
-            "buildstatus": 0,
+            "buildstatus": buildstatus,
             "starttime": 1_699_999_000,
             "nixname": f"nixos-system-test.{EVAL_REVISION[:12]}",
         }
@@ -894,9 +894,125 @@ class RequestBudgetTests(unittest.TestCase):
         cache = json.loads(self.fixture.cache_file.read_text())["entry"]["gate"]
         self.assertEqual(cache["total"], 10)
         self.assertGreater(cache["constituentsCheckedAt"], 0)
+        # Valid non-empty counts read after the gate finished are final for
+        # automatic polls; a user refresh still rereads them.
+        self.fixture.clear_requests()
+        self.fixture.set_now(START_TIME + (cap + 1) * interval)
+        self.fixture.run()
+        self.assertFalse(any(url.endswith("/constituents") for _, _, url in self.fixture.requests()))
         self.fixture.clear_requests()
         self.fixture.run(extra_args=("--force-refresh",))
-        self.assertFalse(any(url.endswith("/constituents") for _, _, url in self.fixture.requests()))
+        self.assertTrue(any(url.endswith("/constituents") for _, _, url in self.fixture.requests()))
+
+    def cached_gate(self) -> dict[str, object]:
+        return json.loads(self.fixture.cache_file.read_text())["entry"]["gate"]
+
+    def urls(self) -> list[str]:
+        return [url for _, _, url in self.fixture.requests()]
+
+    GATE_URL = f"https://hydra.nixos.org/eval/{EVAL_ID}/job/tested"
+    CONSTITUENTS_URL = "https://hydra.nixos.org/build/9191/constituents"
+    EVAL_URL = f"https://hydra.nixos.org/eval/{EVAL_ID}"
+
+    def test_empty_finished_gate_constituents_are_not_final(self) -> None:
+        """H-1: `[]` must not freeze `0 / 0` for a finished gate."""
+        self.fixture.set_gate(finished=True)
+        data = self.fixture.fixture / "constituents.json"
+        valid = data.read_text()
+        data.write_text("[]\n")
+        self.fixture.run()
+        self.assertEqual(self.cached_gate()["total"], 0)
+
+        # The reviewer's repair: restore the members, then a user refresh.
+        data.write_text(valid)
+        self.fixture.clear_requests()
+        payload, _ = self.fixture.run(extra_args=("--force-refresh",))
+        self.assertIn(self.CONSTITUENTS_URL, self.urls())
+        self.assertEqual(self.cached_gate()["total"], 10)
+        self.assertIn("Gate blockers: 0 failed, 4 pending / 10", payload["tooltip"])
+
+    def test_empty_finished_gate_constituents_retry_automatically(self) -> None:
+        self.fixture.set_gate(finished=True)
+        data = self.fixture.fixture / "constituents.json"
+        valid = data.read_text()
+        data.write_text("[]\n")
+        self.fixture.run()
+        self.assertEqual(self.cached_gate().get("constituentsAttempts"), 1)
+        data.write_text(valid)
+        interval = self.ttl("HOT_CONSTITUENTS_TTL_SECONDS")
+        self.fixture.clear_requests()
+        self.fixture.set_now(START_TIME + interval - 1)
+        self.fixture.run()
+        self.assertNotIn(self.CONSTITUENTS_URL, self.urls())
+        self.fixture.set_now(START_TIME + interval)
+        self.fixture.run()
+        self.assertIn(self.CONSTITUENTS_URL, self.urls())
+        gate = self.cached_gate()
+        self.assertEqual(gate["total"], 10)
+        self.assertNotIn("constituentsAttempts", gate)
+
+    def test_restarted_finished_gate_is_reread_on_user_refresh(self) -> None:
+        """H-1: Hydra can restart a finished build under the same id."""
+        self.fixture.set_gate(finished=True, buildstatus=1)
+        failed, _ = self.fixture.run()
+        self.assertEqual(failed["state"], "paused")
+        self.assertEqual(failed["presentationState"], "stalled")
+        self.assertEqual(self.cached_gate()["status"], "Failed")
+
+        self.fixture.set_gate(finished=False)
+        self.fixture.clear_requests()
+        refreshed, _ = self.fixture.run(extra_args=("--force-refresh",))
+        urls = self.urls()
+        for url in (self.GATE_URL, self.CONSTITUENTS_URL, self.EVAL_URL):
+            self.assertEqual(urls.count(url), 1, urls)
+        gate = self.cached_gate()
+        self.assertEqual(
+            (gate["finished"], gate["status"], gate["terminal"]), (0, "Running", False)
+        )
+        self.assertEqual(refreshed["state"], "running")
+        self.assertEqual(refreshed["presentationState"], "running")
+        self.assertIs(refreshed["stale"], False)
+
+    def test_finished_gate_revalidation_is_spaced_and_capped(self) -> None:
+        self.fixture.set_gate(finished=True, buildstatus=1)
+        self.fixture.run()
+        base = self.ttl("TERMINAL_GATE_REVALIDATION_SECONDS")
+        cap = self.ttl("TERMINAL_GATE_MAX_REVALIDATIONS")
+        self.assertLessEqual(cap, 3)
+        self.assertGreaterEqual(base, 7200)
+        due = START_TIME
+        for index in range(cap):
+            due += base << index
+            self.fixture.clear_requests()
+            self.fixture.set_now(due - 1)
+            self.fixture.run()
+            self.assertNotIn(self.GATE_URL, self.urls())
+            self.fixture.set_now(due)
+            payload, _ = self.fixture.run()
+            self.assertEqual(self.urls().count(self.GATE_URL), 1)
+            # An unchanged finished gate does not reread its final counts.
+            self.assertNotIn(self.CONSTITUENTS_URL, self.urls())
+            self.assertEqual(payload["state"], "paused")
+            self.assertEqual(self.cached_gate()["revalidations"], index + 1)
+        self.fixture.clear_requests()
+        self.fixture.set_now(due + (base << cap) * 4)
+        self.fixture.run()
+        self.assertNotIn(self.GATE_URL, self.urls())
+
+    def test_restarted_finished_gate_is_detected_by_revalidation(self) -> None:
+        self.fixture.set_gate(finished=True, buildstatus=1)
+        self.fixture.run()
+        self.fixture.set_gate(finished=False)
+        self.fixture.clear_requests()
+        # The first recheck of a finished gate is due two hours after it.
+        self.fixture.set_now(START_TIME + 7200)
+        payload, _ = self.fixture.run()
+        urls = self.urls()
+        for url in (self.GATE_URL, self.CONSTITUENTS_URL, self.EVAL_URL):
+            self.assertEqual(urls.count(url), 1, urls)
+        self.assertEqual(payload["state"], "running")
+        self.assertFalse(self.cached_gate()["terminal"])
+        self.assertNotIn("revalidations", self.cached_gate())
 
     def test_previous_cache_schema_is_refetched_without_reusing_poisoned_counts(self) -> None:
         self.fixture.set_gate(finished=True)

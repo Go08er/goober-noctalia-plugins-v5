@@ -20,6 +20,11 @@ readonly HOT_GATE_TTL_SECONDS=300
 readonly CONSTITUENTS_TTL_SECONDS=21600
 readonly HOT_CONSTITUENTS_TTL_SECONDS=900
 readonly TERMINAL_CONSTITUENTS_MAX_ATTEMPTS=3
+# Hydra can restart a finished build under the same id, so a finished gate is
+# rechecked a few times at doubling intervals (2, 4 and 8 hours apart) rather
+# than trusted forever. A user refresh always rechecks it.
+readonly TERMINAL_GATE_REVALIDATION_SECONDS=7200
+readonly TERMINAL_GATE_MAX_REVALIDATIONS=3
 readonly PROVISIONAL_DISCOVERY_TTL_SECONDS=86400
 
 base_url="https://hydra.nixos.org"
@@ -58,6 +63,8 @@ refresh_error=""
 cache_tmp=""
 force_refresh=0
 gate_changed=0
+gate_reopened=0
+progress_refreshed=0
 declare -A entry_fields=()
 entry_fields_source=""
 
@@ -879,6 +886,7 @@ refresh_eval_progress() {
         }
     ' <<< "$entry_json")"
   refresh_performed=1
+  progress_refreshed=1
 }
 
 mark_published_candidate() {
@@ -896,16 +904,25 @@ mark_published_candidate() {
 refresh_gate() {
   load_entry_fields
   local published terminal checked id json build_id build_finished build_status starttime status nixname gate_rev
-  local old_id old_finished old_status fetch_status=0 ttl="$GATE_TTL_SECONDS"
+  local old_id old_finished old_status fetch_status=0 ttl="$GATE_TTL_SECONDS" revalidations=0 changed=0
   published="$(entry_string '.candidate.published')"
   terminal="$(entry_string '.gate.terminal')"
-  [[ "$published" == "true" || "$terminal" == "true" || -z "$gate_job" ]] && return 0
+  [[ "$published" == "true" || -z "$gate_job" ]] && return 0
   checked="$(entry_number '.gate.checkedAt')"
-  if gate_data_is_hot; then
-    ttl="$HOT_GATE_TTL_SECONDS"
-  fi
-  if (( force_refresh == 0 && checked > 0 )) && ! age_is_due "$checked" "$ttl"; then
-    return 0
+  if [[ "$terminal" == "true" ]]; then
+    revalidations="$(entry_number '.gate.revalidations')"
+    if (( force_refresh == 0 )); then
+      (( revalidations < TERMINAL_GATE_MAX_REVALIDATIONS )) || return 0
+      age_is_due "$checked" "$((TERMINAL_GATE_REVALIDATION_SECONDS << revalidations))" || return 0
+      revalidations=$((revalidations + 1))
+    fi
+  else
+    if gate_data_is_hot; then
+      ttl="$HOT_GATE_TTL_SECONDS"
+    fi
+    if (( force_refresh == 0 && checked > 0 )) && ! age_is_due "$checked" "$ttl"; then
+      return 0
+    fi
   fi
   old_id="$(entry_number '.gate.id')"
   old_finished="$(entry_number '.gate.finished')"
@@ -917,6 +934,7 @@ refresh_gate() {
     if (( checked <= 0 || old_id != 0 )) || [[ "$old_status" != "Queued" ]]; then
       gate_changed=1
     fi
+    [[ "$terminal" == "true" ]] && gate_reopened=1
     entry_json="$(jq -c --argjson checkedAt "$now" '
       .gate = {
         checkedAt: $checkedAt, id: 0, finished: 0, buildStatus: "",
@@ -982,6 +1000,12 @@ refresh_gate() {
   if (( checked <= 0 )) \
     || [[ "$build_id" != "$old_id" || "$build_finished" != "$old_finished" || "$status" != "$old_status" ]]; then
     gate_changed=1
+    changed=1
+  fi
+  # A changed gate starts a fresh revalidation schedule once it finishes.
+  (( changed == 1 )) && revalidations=0
+  if [[ "$terminal" == "true" && "$build_finished" != "1" ]]; then
+    gate_reopened=1
   fi
   entry_json="$(jq -c \
     --argjson checkedAt "$now" \
@@ -991,7 +1015,8 @@ refresh_gate() {
     --argjson starttime "$starttime" \
     --arg status "$status" \
     --arg nixname "$nixname" \
-    --arg gateRevision "$gate_rev" '
+    --arg gateRevision "$gate_rev" \
+    --argjson revalidations "$revalidations" '
       .gate = ((if .gate.id != $id or .gate.finished != $finished or .gate.status != $status
         then {} else (.gate // {}) end) + {
         checkedAt: $checkedAt, id: $id, finished: $finished,
@@ -999,6 +1024,8 @@ refresh_gate() {
         nixname: $nixname, gateRevision: $gateRevision,
         terminal: ($finished == 1)
       })
+      | if $finished == 1 then .gate.revalidations = $revalidations
+        else del(.gate.revalidations) end
       | if $gateRevision != "" then .candidate.revision = $gateRevision else . end
     ' <<< "$entry_json")"
   refresh_performed=1
@@ -1015,12 +1042,14 @@ refresh_constituents() {
   gate_id="$(entry_number '.gate.id')"
   (( gate_id > 0 )) || return 0
   checked="$(entry_number '.gate.constituentsCheckedAt')"
-  # Finalize only valid data. Missing optional terminal enrichment gets a few
-  # spaced retries; a user refresh may repair it after that budget is exhausted.
-  if [[ "$terminal" == "true" && "$checked" -gt 0 ]]; then
-    return 0
-  fi
-  if [[ "$terminal" == "true" ]]; then
+  # Counts of a finished gate are final only when a valid, non-empty list was
+  # read after it finished (a gate change discards older counts). Missing or
+  # empty terminal enrichment gets a few spaced retries. A user refresh rereads
+  # final counts and may repair missing ones after that budget is exhausted.
+  if [[ "$terminal" == "true" ]] && (( checked > 0 )) \
+    && (( $(entry_number '.gate.total') > 0 )); then
+    (( force_refresh == 1 )) || return 0
+  elif [[ "$terminal" == "true" ]]; then
     attempted="$(entry_number '.gate.constituentsAttemptedAt')"
     attempts="$(entry_number '.gate.constituentsAttempts')"
     if (( force_refresh == 0 )); then
@@ -1033,13 +1062,14 @@ refresh_constituents() {
       | .gate.constituentsAttempts = $attempts
     ' <<< "$entry_json")"
     refresh_performed=1
-  fi
-  if gate_data_is_hot; then
-    ttl="$HOT_CONSTITUENTS_TTL_SECONDS"
-  fi
-  if (( force_refresh == 0 && gate_changed == 0 && checked > 0 )) \
-    && ! age_is_due "$checked" "$ttl"; then
-    return 0
+  else
+    if gate_data_is_hot; then
+      ttl="$HOT_CONSTITUENTS_TTL_SECONDS"
+    fi
+    if (( force_refresh == 0 && gate_changed == 0 && checked > 0 )) \
+      && ! age_is_due "$checked" "$ttl"; then
+      return 0
+    fi
   fi
   if ! json="$(fetch_url 20 "application/json" "$base_url/build/$gate_id/constituents")"; then
     if [[ "$terminal" == "true" ]]; then
@@ -1082,7 +1112,8 @@ refresh_constituents() {
       | .gate.total = $total
       | .gate.pending = $pending
       | .gate.terminal = (.gate.finished == 1)
-      | del(.gate.constituentsAttempts, .gate.constituentsAttemptedAt)
+      | if $total > 0 or .gate.finished != 1
+        then del(.gate.constituentsAttempts, .gate.constituentsAttemptedAt) else . end
     ' <<< "$entry_json")"
   refresh_performed=1
 }
@@ -1380,6 +1411,11 @@ fi
 # published candidate cannot become more useful by fetching its constituents.
 mark_published_candidate
 if ! refresh_gate; then
+  handle_refresh_failure "$refresh_error"
+fi
+# Eval counts are not polled while the gate is finished. If Hydra restarted it,
+# read them now rather than one poll interval later.
+if (( gate_reopened == 1 && progress_refreshed == 0 )) && ! refresh_eval_progress; then
   handle_refresh_failure "$refresh_error"
 fi
 mark_published_candidate
