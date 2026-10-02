@@ -652,33 +652,59 @@ pkgs.testers.runNixOSTest (
       assert empty_colors <= 2, f"glyph search did not clear its result: {empty_colors} colors"
 
       # Noctalia cannot cancel runAsync work when a plugin unloads. Disable
-      # the plugin while its helper waits on a hung request, then require the
-      # helper's own limits to end every descendant and release the cache lock.
-      helper_tree = (
-          "pgrep -u ${testUser} -f 'hydra-channel-progress|sleep 117' || "
-          "pgrep -u ${testUser} -x 'curl|timeout'"
-      )
+      # the plugin while its helper waits on a hung request, then take a
+      # process census. The host starts the command in a new process group
+      # inside Noctalia's session, so the census is that group plus every
+      # process in the helper's session that did not exist before the
+      # dispatch. (Only a process that left the session with setsid could
+      # escape it.)
       lock = "${cacheRoot}/hydra-update-examiner/state.lock"
-      machine.fail(helper_tree)
+      machine.fail("pgrep -u ${testUser} -f hydra-channel-progress")
+
+      def process_table() -> dict[str, tuple[str, str]]:
+          rows = machine.succeed("ps -e -o pid=,pgid=,sid=").split("\n")
+          return {row.split()[0]: (row.split()[1], row.split()[2]) for row in rows if row.strip()}
+
+      baseline = set(process_table())
       machine.succeed("touch /tmp/noctalia-vm-slow-curl")
       assert noctalia_msg(
           "plugin ${serviceId} all force-refresh"
       ).strip() == "ok: dispatched 1"
       machine.wait_until_succeeds("pgrep -u ${testUser} -fx 'sleep 117'", timeout=30)
       machine.fail(f"flock -n {lock} true")
-      # Every live helper descendant shares one process group, the one the
+      table = process_table()
+      helper = machine.succeed("pgrep -u ${testUser} -o -f hydra-channel-progress").strip()
+      session = table[helper][1]
+      dispatched = {pid for pid, (_, sid) in table.items() if sid == session and pid not in baseline}
+      in_flight = set(machine.succeed(
+          "pgrep -u ${testUser} -f 'hydra-channel-progress|sleep 117'"
+      ).split())
+      assert in_flight <= dispatched, f"census {sorted(dispatched)} misses {in_flight}"
+      # Everything the dispatch started shares one process group, the one the
       # host signals at its own timeout; no request runs in a group of its own.
-      tree = machine.succeed(
-          "{ pgrep -u ${testUser} -f 'hydra-channel-progress|sleep 117'; "
-          "pgrep -u ${testUser} -x 'curl|timeout'; } | sort -u | paste -sd,"
-      ).strip()
-      groups = set(machine.succeed(f"ps -o pgid= -p {tree}").split())
-      assert len(groups) == 1, f"helper tree {tree} spans process groups {groups}"
+      groups = {table[pid][0] for pid in dispatched}
+      assert len(groups) == 1, f"dispatch {sorted(dispatched)} spans process groups {groups}"
+      census = (
+          "ps -e -o pid=,pgid=,sid= | awk "
+          f"-v group={groups.pop()} -v sid={session} "
+          f"-v baseline={shlex.quote(' '.join(sorted(baseline)))} "
+          "'BEGIN { n = split(baseline, b, \" \"); for (i = 1; i <= n; i++) old[b[i]] = 1 } "
+          "$2 == group || ($3 == sid && !($1 in old)) { print; found = 1 } "
+          "END { exit !found }'"
+      )
+      # A journal cursor keeps the stop proof tied to this disable.
+      cursor = machine.succeed(
+          f"{journal} -n 0 --show-cursor"
+      ).strip().rsplit("cursor: ", 1)[-1]
       assert noctalia_msg("plugins disable ${pluginId}").strip() == "ok"
-      wait_log("stopping service '${serviceId}' (no longer active)")
-      # The host did not cancel the fetch: the helper is still running.
-      machine.succeed("pgrep -u ${testUser} -f hydra-channel-progress")
-      machine.wait_until_fails(helper_tree, timeout=timedelta(seconds=70))
+      machine.wait_until_succeeds(
+          f"{journal} --after-cursor={shlex.quote(cursor)} | grep -F -- "
+          + shlex.quote("stopping service '${serviceId}' (no longer active)"),
+          timeout=60,
+      )
+      # The host did not cancel the fetch: the dispatched processes still run.
+      machine.succeed(census)
+      machine.wait_until_fails(census, timeout=timedelta(seconds=70))
       machine.succeed(f"flock -n {lock} true")
       machine.succeed("rm /tmp/noctalia-vm-slow-curl")
 
