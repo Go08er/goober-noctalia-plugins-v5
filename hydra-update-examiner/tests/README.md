@@ -8,8 +8,10 @@ python3 hydra-update-examiner/tests/test_request_budget.py
 ```
 
 It uses local HTTP fixtures and never contacts Hydra. The comparison baseline
-is read directly from Git revision `9be750a`, so the asserted presentation
-parity is tied to the implementation that preceded the cache refactor. Readiness,
+is the helper that preceded the cache refactor, vendored as
+`fixtures/hydra-channel-progress.baseline` (Git blob `6c6b255` from commit
+`9be750a`; see `fixtures/README.md`). The suite needs no Git history and runs
+from a shallow clone or a `git archive` export. Readiness,
 detail, gate and blocker facts are compared; the obsolete click-hint footer is
 excluded and separately forbidden in current output.
 

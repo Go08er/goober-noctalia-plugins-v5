@@ -2,13 +2,15 @@
 """Deterministic request-budget, compatibility, and presentation tests.
 
 The suite never contacts Hydra.  A curl fixture serves a coherent evaluation
-and records each logical HTTP request.  The pre-refactor helper is materialized
-from git revision 9be750a so presentation parity is checked against the actual
-old implementation instead of a hand-written expectation.
+and records each logical HTTP request.  The pre-refactor helper is vendored in
+tests/fixtures (Git blob 6c6b255, from commit 9be750a) so presentation parity is
+checked against the actual old implementation instead of a hand-written
+expectation, without needing Git history.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -24,8 +26,8 @@ from pathlib import Path
 PLUGIN = Path(__file__).resolve().parents[1]
 REPOSITORY = PLUGIN.parent
 HELPER = PLUGIN / "scripts" / "hydra-channel-progress"
-BASELINE_REVISION = "9be750a4838acee107e7c2c3631497be01a15662"
-BASELINE_PATH = "hydra-update-examiner/scripts/hydra-channel-progress"
+BASELINE = Path(__file__).resolve().parent / "fixtures" / "hydra-channel-progress.baseline"
+BASELINE_BLOB = "6c6b255f09836afc3543c479341bf54f15d5d6fb"
 START_TIME = 1_700_000_000
 EVAL_ID = "424242"
 EVAL_REVISION = "abcdef1234567890abcdef1234567890abcdef12"
@@ -311,13 +313,7 @@ class FixtureRun:
         date.chmod(0o755)
 
     def _write_baseline(self) -> None:
-        result = subprocess.run(
-            ["git", "show", f"{BASELINE_REVISION}:{BASELINE_PATH}"],
-            cwd=REPOSITORY,
-            check=True,
-            stdout=subprocess.PIPE,
-        )
-        self.baseline.write_bytes(result.stdout)
+        self.baseline.write_bytes(BASELINE.read_bytes())
         self.baseline.chmod(0o755)
 
     def set_gate(self, *, finished: bool) -> None:
@@ -1040,6 +1036,50 @@ class RequestBudgetTests(unittest.TestCase):
         second_payload = json.loads(second_stdout.strip().splitlines()[-1])
         self.assertEqual(first_payload, second_payload)
         self.assertEqual(len(self.fixture.requests()), 5, self.fixture.requests())
+
+
+class HistorylessTests(unittest.TestCase):
+    """The suite must run from a shallow clone or `git archive` export."""
+
+    def test_vendored_baseline_is_the_historical_helper_blob(self) -> None:
+        data = BASELINE.read_bytes()
+        blob = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+        self.assertEqual(blob, BASELINE_BLOB)
+
+    def test_parity_fixture_runs_without_git_history(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="hydra-historyless-") as temporary:
+            root = Path(temporary)
+            export = root / "export"
+            shutil.copytree(
+                PLUGIN,
+                export / PLUGIN.name,
+                ignore=shutil.ignore_patterns("__pycache__"),
+            )
+            # Any Git use fails as it would in an export without history.
+            tools = root / "bin"
+            tools.mkdir()
+            git = tools / "git"
+            git.write_text("#!/bin/sh\necho 'fatal: not a git repository' >&2\nexit 128\n")
+            git.chmod(0o755)
+            env = os.environ.copy()
+            env["PATH"] = f"{tools}:{env.get('PATH', '')}"
+            env["GIT_CEILING_DIRECTORIES"] = str(root)
+            completed = subprocess.run(
+                [
+                    "python3",
+                    str(export / PLUGIN.name / "tests" / "test_request_budget.py"),
+                    "RequestBudgetTests.test_cold_cache_and_immediate_reuse",
+                    "RequestBudgetTests.test_presentation_matches_pre_refactor_helper",
+                ],
+                cwd=export,
+                env=env,
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                timeout=120,
+                check=False,
+            )
+        self.assertEqual(completed.returncode, 0, completed.stdout)
 
 
 class LuauPresentationTests(unittest.TestCase):

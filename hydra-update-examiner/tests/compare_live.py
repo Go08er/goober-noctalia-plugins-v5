@@ -20,7 +20,9 @@ from pathlib import Path
 PLUGIN = Path(__file__).resolve().parents[1]
 REPOSITORY = PLUGIN.parent
 HELPER = PLUGIN / "scripts" / "hydra-channel-progress"
-BASELINE = "8fc866d:hydra-update-examiner/scripts/hydra-channel-progress"
+# The pre-refactor helper (Git blob 6c6b255 from 8fc866d/9be750a), vendored so
+# this tool does not need Git history. See fixtures/README.md.
+BASELINE = Path(__file__).resolve().parent / "fixtures" / "hydra-channel-progress.baseline"
 PRESENTATION_FIELDS = (
     "state",
     "text",
@@ -113,14 +115,7 @@ def main() -> int:
         wrapper.write_text(CURL_WRAPPER, encoding="utf-8")
         wrapper.chmod(0o755)
         baseline = root / "hydra-channel-progress.old"
-        baseline.write_bytes(
-            subprocess.run(
-                ["git", "show", BASELINE],
-                cwd=REPOSITORY,
-                check=True,
-                stdout=subprocess.PIPE,
-            ).stdout
-        )
+        baseline.write_bytes(BASELINE.read_bytes())
         baseline.chmod(0o755)
 
         environment = os.environ.copy()
