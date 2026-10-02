@@ -19,6 +19,7 @@ import stat
 import subprocess
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 
@@ -1124,6 +1125,88 @@ class RequestBudgetTests(unittest.TestCase):
             self.assertEqual(stale[key], known[key], key)
         self.assertIn("last known", str(stale["tooltip"]).lower())
         self.assertEqual(len(self.fixture.requests()), 1)
+
+    def start_paused_follower(self) -> tuple[subprocess.Popen[str], Path]:
+        """Start a caller that pauses just before its first `flock -n`.
+
+        The shim then delegates to the real flock, so descriptor 9 and the
+        kernel lock behave exactly as in production.
+        """
+        real_flock = shutil.which("flock")
+        assert real_flock is not None
+        shim_dir = self.fixture.root / "pause-bin"
+        shim_dir.mkdir()
+        paused = self.fixture.root / "follower-paused"
+        release = self.fixture.root / "follower-release"
+        shim = shim_dir / "flock"
+        shim.write_text(
+            "#!/usr/bin/env bash\n"
+            f'if [[ "${{1:-}}" == -n && ! -e "{paused}" ]]; then\n'
+            f'  : > "{paused}"\n'
+            f'  while [[ ! -e "{release}" ]]; do sleep 0.02; done\n'
+            "fi\n"
+            f'exec "{real_flock}" "$@"\n'
+        )
+        shim.chmod(0o755)
+        env = self.fixture.environment()
+        env["PATH"] = f"{shim_dir}:{env['PATH']}"
+        follower = subprocess.Popen(
+            [str(HELPER), "--channel", "nixos-unstable"],
+            cwd=REPOSITORY,
+            env=env,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        deadline = time.monotonic() + 15
+        while not paused.exists():
+            if follower.poll() is not None or time.monotonic() > deadline:
+                follower.kill()
+                follower.communicate()
+                self.fail("follower did not reach its lock attempt")
+            time.sleep(0.02)
+        return follower, release
+
+    @staticmethod
+    def finish_follower(follower: subprocess.Popen[str], release: Path) -> dict[str, object]:
+        release.touch()
+        try:
+            stdout, stderr = follower.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            follower.kill()
+            follower.communicate()
+            raise
+        assert follower.returncode == 0, stderr
+        return json.loads(stdout.strip().splitlines()[-1])
+
+    def test_fast_lock_handoff_does_not_roll_back_a_publication(self) -> None:
+        """H-2: a caller must reread after `flock -n`, not use a pre-lock copy."""
+        self.fixture.run()
+        self.fixture.set_published(True)
+        follower, release = self.start_paused_follower()
+        winner, _ = self.fixture.run(extra_args=("--force-refresh",))
+        self.assertEqual(winner["text"], "Launched")
+        self.fixture.clear_requests()
+        result = self.finish_follower(follower, release)
+        self.assertEqual(result["text"], "Launched")
+        self.assertEqual(self.fixture.requests(), [])
+        entry = json.loads(self.fixture.cache_file.read_text())["entry"]
+        self.assertEqual(entry["channel"]["revision"], EVAL_REVISION)
+        self.assertIs(entry["candidate"]["published"], True)
+
+    def test_fast_lock_handoff_does_not_repeat_the_winners_requests(self) -> None:
+        self.fixture.run()
+        self.fixture.set_now(START_TIME + self.ttl("PROGRESS_TTL_SECONDS") + 1)
+        follower, release = self.start_paused_follower()
+        self.fixture.run()
+        self.assertEqual(
+            [url for _, _, url in self.fixture.requests()][-1:],
+            [f"https://hydra.nixos.org/eval/{EVAL_ID}"],
+        )
+        self.fixture.clear_requests()
+        result = self.finish_follower(follower, release)
+        self.assertIs(result["stale"], False)
+        self.assertEqual(self.fixture.requests(), [])
 
     def test_two_cold_callers_share_one_fetch(self) -> None:
         env = self.fixture.environment(HYDRA_FAKE_DELAY="0.08")

@@ -391,15 +391,23 @@ cache_has_progress() {
   ' >/dev/null 2>&1 <<< "$entry_json"
 }
 
+# Load the cache snapshot under the lock. Every successful acquisition reads
+# (or rereads) it after locking, so a snapshot taken before another caller
+# published cannot overwrite that caller's result. Return 1 when the lock stays
+# busy; entry_json then holds an unlocked read for read-only fallback output.
 acquire_single_flight() {
   (( cache_enabled == 1 )) || return 0
   if ! { exec 9>"$lock_file"; } 2>/dev/null; then
+    # Without a lock there are no writes; a readable cache is still served.
+    read_cache || true
     cache_enabled=0
     return 0
   fi
   if flock -n 9; then
+    read_cache || true
     return 0
   fi
+  read_cache || true
   if cache_has_progress; then
     return 1
   fi
@@ -1369,9 +1377,6 @@ identity_response='{}'
 refresh_performed=0
 
 setup_cache
-read_cache || true
-original_entry_json="$entry_json"
-
 if ! acquire_single_flight; then
   load_entry_fields
   if cache_has_progress; then
@@ -1385,8 +1390,8 @@ if ! acquire_single_flight; then
   fail_json "Hydra status unavailable\nAnother refresh is still in progress and no cached status is available."
 fi
 
-# The lock winner rereads in acquire_single_flight after waiting for another
-# process. Treat that snapshot as the fallback for every subsequent request.
+# acquire_single_flight read this snapshot while holding the lock. Treat it as
+# the fallback for every subsequent request.
 original_entry_json="$entry_json"
 
 if ! resolve_channel; then
