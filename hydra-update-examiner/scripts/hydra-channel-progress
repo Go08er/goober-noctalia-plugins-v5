@@ -422,17 +422,24 @@ acquire_single_flight() {
   return 1
 }
 
-# Set the variable named $1 to the count shown as "$2 (N)" in $3, or to 0 when
-# that tab is absent. Fail unless N is a decimal of at most MAX_COUNT_DIGITS
-# digits; it is read as base 10, so a leading zero never means octal.
+# Set the variable named $1 to the job count of the eval tab labeled $2 in $3.
+# A tab is its label followed by a parenthesized token, as in "Queued Jobs (10)";
+# an absent tab counts 0. A present tab's whole token must be a decimal of at
+# most MAX_COUNT_DIGITS digits, read in base 10 so a leading zero never means
+# octal. Any other token (-1, NaN, 1e3, 8.5, empty, unterminated) fails.
 parse_count() {
-  local count_pattern="$2 \\(([0-9]+)\\)"
-  if [[ "$3" =~ $count_pattern ]]; then
-    (( ${#BASH_REMATCH[1]} <= MAX_COUNT_DIGITS )) || return 1
-    printf -v "$1" '%s' "$((10#${BASH_REMATCH[1]}))"
-  else
+  local tab="$2 (" rest token
+  if [[ "$3" != *"$tab"* ]]; then
     printf -v "$1" '0'
+    return 0
   fi
+  rest="${3#*"$tab"}"
+  [[ "$rest" == *")"* ]] || return 1
+  token="${rest%%)*}"
+  if ! [[ "$token" =~ ^[0-9]+$ ]] || (( ${#token} > MAX_COUNT_DIGITS )); then
+    return 1
+  fi
+  printf -v "$1" '%s' "$((10#$token))"
 }
 
 build_status_label() {

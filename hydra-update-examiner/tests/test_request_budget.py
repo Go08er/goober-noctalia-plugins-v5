@@ -1348,6 +1348,43 @@ class RequestBudgetTests(unittest.TestCase):
                 self.assertEqual(self.fixture.cache_file.read_bytes(), original)
                 self.assertEqual(completed.stderr, "")
 
+    def test_present_tab_with_an_invalid_token_is_not_an_absent_tab(self) -> None:
+        """H2-1: only a missing tab counts 0; a present invalid token fails."""
+        self.fixture.run()
+        original = self.fixture.cache_file.read_bytes()
+        page = self.fixture.fixture / "eval.html"
+        valid = page.read_text()
+        for token in ("-1", "NaN", "1e3", "8.5", "", "10 "):
+            with self.subTest(token=token):
+                self.fixture.cache_file.write_bytes(original)
+                page.write_text(valid.replace("Queued Jobs (10)", f"Queued Jobs ({token})"))
+                payload, completed = self.fixture.run(extra_args=("--force-refresh",))
+                self.assertEqual(payload["state"], "stale")
+                self.assertIs(payload["stale"], True)
+                self.assertEqual(payload["error"], "eval_counts_invalid")
+                self.assertEqual(self.fixture.cache_file.read_bytes(), original)
+                self.assertEqual(completed.stderr, "")
+        with self.subTest(token="unterminated"):
+            self.fixture.cache_file.write_bytes(original)
+            page.write_text(valid.replace("Queued Jobs (10)</li>", "Queued Jobs (10</li>"))
+            payload, _ = self.fixture.run(extra_args=("--force-refresh",))
+            self.assertEqual(payload["error"], "eval_counts_invalid")
+            self.assertEqual(self.fixture.cache_file.read_bytes(), original)
+        # Controls: a genuinely absent tab counts 0, and a valid count is fresh.
+        for html, queued, total in (
+            (valid.replace("<li>Queued Jobs (10)</li>", ""), 0, 90),
+            (valid.replace("Queued Jobs (10)", "Queued Jobs (25)"), 25, 115),
+        ):
+            with self.subTest(queued=queued):
+                self.fixture.cache_file.write_bytes(original)
+                page.write_text(html)
+                payload, completed = self.fixture.run(extra_args=("--force-refresh",))
+                self.assertIs(payload["stale"], False)
+                self.assertEqual(payload["error"], "")
+                self.assertEqual(completed.stderr, "")
+                progress = json.loads(self.fixture.cache_file.read_text())["entry"]["progress"]
+                self.assertEqual((progress["queued"], progress["total"]), (queued, total))
+
     def test_eval_counts_are_decimal_and_valid_counts_stay_fresh(self) -> None:
         self.fixture.run()
         page = self.fixture.fixture / "eval.html"
