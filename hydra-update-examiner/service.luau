@@ -10,6 +10,12 @@ local COMMAND_KEY = "hydra_command"
 local READY_KEY = "hydra_service_ready"
 local STATUS_PROTOCOL = 2
 local MINIMUM_REFRESH_SECONDS = 30
+-- Noctalia cannot cancel runAsync work when the plugin unloads; it only kills
+-- the command's process group when the 60-second callback timeout expires.
+-- The helper therefore stops itself after 50 seconds (and when its parent
+-- exits), keeps every request in this process group, and GNU timeout signals
+-- the whole group with TERM at 55 seconds and KILL 3 seconds later.
+local HELPER_DEADLINE_SECONDS = 50
 local REQUIRED_COMMANDS = {
     "bash",
     "curl",
@@ -372,9 +378,13 @@ refresh = function(force, forceNetwork)
     local threshold = closeThreshold()
     local commandParts = {
         "timeout",
+        "-k",
+        "3s",
         "55s",
         "bash",
         shellQuote(helper),
+        "--deadline-seconds",
+        tostring(HELPER_DEADLINE_SECONDS),
         "--channel",
         shellQuote(channel),
         "--close-threshold",
@@ -392,8 +402,8 @@ refresh = function(force, forceNetwork)
     local generation = configGeneration
     publishLoading()
 
-    -- The current v5 beta host accepts a third callback timeout (clamped to 60s).
-    -- Keep the inner 55s GNU timeout as the backend's deterministic deadline.
+    -- The host accepts a third callback timeout (clamped to 60s). The helper's
+    -- own deadline and the GNU timeout above both end the work before it.
     local launched = noctalia.runAsync(shellCommand, function(result)
         inFlight = false
         activeForceNetwork = false

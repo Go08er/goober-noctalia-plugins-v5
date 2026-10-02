@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import tempfile
@@ -124,7 +125,12 @@ if [[ "${HYDRA_FAKE_REQUIRE_BOUNDS:-0}" == 1 ]]; then
 fi
 printf '%s\t%s\t%s\n' "$method" "$accept" "$url" >> "$HYDRA_FAKE_REQUEST_LOG"
 if [[ -n "${HYDRA_FAKE_DELAY:-}" ]]; then
-  sleep "$HYDRA_FAKE_DELAY"
+  # Behave like one curl process: a TERM ends the request and its sleeper.
+  sleep "$HYDRA_FAKE_DELAY" &
+  sleeper=$!
+  trap 'kill "$sleeper" 2>/dev/null; exit 143' TERM INT
+  wait "$sleeper"
+  trap - TERM INT
 fi
 if [[ -n "${HYDRA_FAKE_FAIL_PATTERN:-}" && "$url" == *"$HYDRA_FAKE_FAIL_PATTERN"* ]]; then
   exit 22
@@ -207,6 +213,44 @@ if [[ -n "$write_out" ]]; then
   printf '%s' "${write_out//\%\{http_code\}/$status}"
 fi
 """
+
+
+def session_members(session: int) -> list[int]:
+    """Live processes in a session, including any that left their group."""
+    members = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+        except (OSError, IndexError):
+            continue
+        if int(fields[3]) == session and fields[0] not in ("Z", "X"):
+            members.append(int(entry.name))
+    return members
+
+
+def wait_for_empty_session(session: int, timeout: float) -> list[int]:
+    deadline = time.monotonic() + timeout
+    while True:
+        members = session_members(session)
+        if not members or time.monotonic() > deadline:
+            return members
+        time.sleep(0.05)
+
+
+def kill_session(session: int) -> None:
+    """Kill only processes in a session this test created, by exact PID."""
+    for pid in session_members(session):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    wait_for_empty_session(session, 5)
+
+
+def lock_is_free(lock: Path) -> bool:
+    return subprocess.run(["flock", "-n", str(lock), "true"], check=False).returncode == 0
 
 
 class FixtureRun:
@@ -413,6 +457,10 @@ class FixtureRun:
     @property
     def cache_file(self) -> Path:
         return self.cache_home / "hydra-update-examiner" / "state.json"
+
+    @property
+    def lock_file(self) -> Path:
+        return self.cache_home / "hydra-update-examiner" / "state.lock"
 
 
 class RequestBudgetTests(unittest.TestCase):
@@ -1207,6 +1255,79 @@ class RequestBudgetTests(unittest.TestCase):
         result = self.finish_follower(follower, release)
         self.assertIs(result["stale"], False)
         self.assertEqual(self.fixture.requests(), [])
+
+    def test_outer_deadline_leaves_no_request_or_lock_behind(self) -> None:
+        """H-4: the service's GNU timeout must end every request it started."""
+        started = subprocess.Popen(
+            ["timeout", "0.5s", str(HELPER), "--channel", "nixos-unstable"],
+            cwd=REPOSITORY,
+            env=self.fixture.environment(HYDRA_FAKE_DELAY="5"),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        try:
+            self.assertEqual(started.wait(timeout=10), 124)
+            self.assertEqual(len(self.fixture.requests()), 1)
+            self.assertEqual(wait_for_empty_session(started.pid, 2), [])
+            self.assertTrue(lock_is_free(self.fixture.lock_file))
+        finally:
+            kill_session(started.pid)
+
+    def test_helper_deadline_bounds_slow_requests(self) -> None:
+        """H-4: without any outer timeout the helper still stops on time."""
+        begin = time.monotonic()
+        started = subprocess.Popen(
+            [str(HELPER), "--channel", "nixos-unstable", "--deadline-seconds", "2"],
+            cwd=REPOSITORY,
+            env=self.fixture.environment(HYDRA_FAKE_DELAY="30"),
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+        try:
+            stdout, _ = started.communicate(timeout=20)
+            elapsed = time.monotonic() - begin
+            self.assertLess(elapsed, 5)
+            payload = json.loads(stdout.strip().splitlines()[-1])
+            self.assertEqual(payload["state"], "error")
+            self.assertEqual(len(self.fixture.requests()), 1)
+            self.assertEqual(wait_for_empty_session(started.pid, 2), [])
+            self.assertTrue(lock_is_free(self.fixture.lock_file))
+        finally:
+            kill_session(started.pid)
+
+    def test_helper_stops_when_its_parent_exits(self) -> None:
+        """H-4: an orphaned helper makes no further requests and frees the lock."""
+        parent = subprocess.Popen(
+            ["bash", "-c", '"$0" --channel nixos-unstable >/dev/null 2>&1 & echo "$!"; wait', str(HELPER)],
+            cwd=REPOSITORY,
+            env=self.fixture.environment(HYDRA_FAKE_DELAY="1.5"),
+            text=True,
+            stdout=subprocess.PIPE,
+            start_new_session=True,
+        )
+        try:
+            assert parent.stdout is not None
+            helper = Path(f"/proc/{int(parent.stdout.readline())}")
+            deadline = time.monotonic() + 10
+            while not self.fixture.requests() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual(len(self.fixture.requests()), 1)
+            parent.kill()
+            parent.wait(timeout=5)
+            deadline = time.monotonic() + 15
+            while helper.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertFalse(helper.exists(), "orphaned helper kept running")
+            self.assertEqual(len(self.fixture.requests()), 1, self.fixture.requests())
+            self.assertEqual(wait_for_empty_session(parent.pid, 2), [])
+            self.assertTrue(lock_is_free(self.fixture.lock_file))
+            self.assertFalse(self.fixture.cache_file.exists())
+        finally:
+            parent.stdout.close()
+            kill_session(parent.pid)
 
     def test_two_cold_callers_share_one_fetch(self) -> None:
         env = self.fixture.environment(HYDRA_FAKE_DELAY="0.08")
