@@ -40,7 +40,9 @@ python3 hydra-update-examiner/tests/compare_live.py --channel nixos-unstable
 
 The live tool runs each implementation once, delays every curl invocation by
 three seconds, counts both curl invocations and wire-level HTTP requests, and
-prints the presentation diff as JSON. Exit status `2` means the candidate eval
+prints the presentation diff as JSON. It compares the same facts as the offline
+parity tests (`presentation_facts.py`), so the removed click hint is not
+reported as a difference; an offline test checks that projection. Exit status `2` means the candidate eval
 changed between runs or a live eval identity was unavailable, so the parity
 result is inconclusive rather than failed.
 

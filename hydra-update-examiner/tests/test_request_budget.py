@@ -24,6 +24,9 @@ import time
 import unittest
 from pathlib import Path
 
+import compare_live
+from presentation_facts import presentation_projection
+
 
 PLUGIN = Path(__file__).resolve().parents[1]
 REPOSITORY = PLUGIN.parent
@@ -481,26 +484,8 @@ class RequestBudgetTests(unittest.TestCase):
 
     @staticmethod
     def presentation_projection(payload: dict[str, object]) -> dict[str, object]:
-        projected = {
-            key: payload.get(key)
-            for key in (
-                "text",
-                "icon",
-                "tooltip",
-                "iconColor",
-                "textColor",
-                "url",
-                "channel",
-            )
-        }
-        projected["state"] = payload.get("presentationState", payload.get("state"))
-        # Keep all readiness, detail, gate and blocker facts. Only the obsolete
-        # gesture footer is outside this comparison; it is not status data.
-        projected["tooltip"] = "\n".join(
-            line for line in str(payload.get("tooltip", "")).splitlines()
-            if line and line != "Left click refreshes. Right click opens Hydra."
-        )
-        return projected
+        # Shared with compare_live.py; see presentation_facts.py.
+        return presentation_projection(payload)
 
     @staticmethod
     def tooltip_facts(payload: dict[str, object]) -> dict[str, str]:
@@ -1404,6 +1389,32 @@ class RequestBudgetTests(unittest.TestCase):
         second_payload = json.loads(second_stdout.strip().splitlines()[-1])
         self.assertEqual(first_payload, second_payload)
         self.assertEqual(len(self.fixture.requests()), 5, self.fixture.requests())
+
+
+class LiveComparatorTests(unittest.TestCase):
+    """H-6: compare_live.py must judge parity by the suite's facts, offline."""
+
+    def test_comparator_projection_matches_the_suite(self) -> None:
+        fixture = FixtureRun()
+        try:
+            old, _ = fixture.run(fixture.baseline)
+            new, _ = fixture.run()
+        finally:
+            fixture.close()
+        self.assertIn("Left click refreshes", str(old["tooltip"]))
+        self.assertEqual(compare_live.presentation(old), compare_live.presentation(new))
+        self.assertEqual(compare_live.presentation(new), presentation_projection(new))
+
+        # Readiness, identity, gate and blocker facts are still compared.
+        tooltip = str(new["tooltip"])
+        for line in tooltip.splitlines()[:5]:
+            if not line:
+                continue
+            with self.subTest(line=line):
+                changed = dict(new, tooltip=tooltip.replace(line, line + " (changed)"))
+                self.assertNotEqual(
+                    compare_live.presentation(old), compare_live.presentation(changed)
+                )
 
 
 class HistorylessTests(unittest.TestCase):
