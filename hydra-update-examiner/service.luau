@@ -35,7 +35,8 @@ local activeForceNetwork = false
 local pendingRefresh = false
 local pendingForceNetwork = false
 local configGeneration = 0
-local lastStartedAt = 0
+local lastStartedMonotonic = nil
+local lastStartedWall = 0
 local sequence = 0
 local lastStatus = nil
 local lastGoodStatus = nil
@@ -52,6 +53,29 @@ end
 
 local function nowSeconds()
     return tonumber(noctalia.formatTime("%s")) or 0
+end
+
+-- Cooldowns measure elapsed time, so they use Luau's os.clock(), which is
+-- monotonic (CLOCK_MONOTONIC on Linux). Wall time can be stepped back by a
+-- clock correction and would then suppress polls until it caught up again.
+local function monotonicSeconds()
+    if type(os) == "table" and type(os.clock) == "function" then
+        return tonumber(os.clock())
+    end
+    return nil
+end
+
+local function cooldownActive()
+    local monotonic = monotonicSeconds()
+    if monotonic ~= nil and lastStartedMonotonic ~= nil then
+        return monotonic - lastStartedMonotonic < MINIMUM_REFRESH_SECONDS
+    end
+    -- Without a monotonic clock, a backward wall-clock step ends the cooldown.
+    local now = nowSeconds()
+    if lastStartedWall <= 0 or now <= 0 or now < lastStartedWall then
+        return false
+    end
+    return now - lastStartedWall < MINIMUM_REFRESH_SECONDS
 end
 
 local function shellQuote(value)
@@ -317,8 +341,7 @@ refresh = function(force, forceNetwork)
         return
     end
 
-    local now = nowSeconds()
-    if not force and lastStartedAt > 0 and now > 0 and now - lastStartedAt < MINIMUM_REFRESH_SECONDS then
+    if not force and cooldownActive() then
         return
     end
 
@@ -364,7 +387,8 @@ refresh = function(force, forceNetwork)
 
     inFlight = true
     activeForceNetwork = forceNetwork == true
-    lastStartedAt = now
+    lastStartedMonotonic = monotonicSeconds()
+    lastStartedWall = nowSeconds()
     local generation = configGeneration
     publishLoading()
 

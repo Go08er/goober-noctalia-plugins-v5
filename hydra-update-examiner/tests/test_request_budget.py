@@ -1281,8 +1281,8 @@ class HistorylessTests(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stdout)
 
 
-class LuauPresentationTests(unittest.TestCase):
-    """Exercise the production widget and panel render paths in a mock host."""
+class LuauHarness(unittest.TestCase):
+    """Run a production Luau entry after a mock-host prefix."""
 
     def run_entry(self, entry: str, prefix: str, checks: str) -> None:
         runtime = discover_luau()
@@ -1311,6 +1311,139 @@ class LuauPresentationTests(unittest.TestCase):
                 check=False,
             )
         self.assertEqual(completed.returncode, 0, completed.stdout)
+
+
+SERVICE_HOST_PREFIX = r"""
+    local wallNow = 1700000000
+    local monotonicNow = 5000
+    local os = { clock = if HAS_MONOTONIC then function() return monotonicNow end else nil }
+    local launches = {}
+    local decoded = {}
+    local stateValues = {}
+    local stateWatchers = {}
+    local config = {
+        channel_preset = "nixos-unstable",
+        refresh_interval_minutes = 60,
+        close_threshold = 90,
+    }
+    local noctalia = {
+        getConfig = function(key) return config[key] end,
+        formatTime = function(pattern)
+            if pattern == "%s" then return tostring(wallNow) end
+            return "12:00:00"
+        end,
+        tr = function(key, _arguments) return key end,
+        log = function(_message) end,
+        setUpdateInterval = function(_interval) end,
+        string = { trim = function(value) return (string.gsub(value, "^%s*(.-)%s*$", "%1")) end },
+        commandExists = function(_command) return true end,
+        pluginDir = function() return "/fixture/plugin" end,
+        fileExists = function(_path) return true end,
+        notifyError = function(_title, _message) end,
+        runAsync = function(command, callback, _timeout)
+            table.insert(launches, { command = command, callback = callback })
+            return true
+        end,
+        json = { decode = function(raw) return decoded[raw], nil end },
+        state = {
+            get = function(key) return stateValues[key] end,
+            set = function(key, value)
+                stateValues[key] = value
+                if stateWatchers[key] ~= nil then stateWatchers[key](value) end
+            end,
+            watch = function(key, callback) stateWatchers[key] = callback end,
+        },
+    }
+    decoded["running"] = {
+        state = "running",
+        presentationState = "running",
+        pollState = "running",
+        text = "73%",
+        tooltip = "fixture tooltip",
+        url = "https://hydra.nixos.org/jobset/nixos/unstable/evals",
+        channel = "nixos-unstable",
+        stale = false,
+        observedAt = 1700000000,
+    }
+    local function complete(index, stdout)
+        launches[index].callback({
+            exitCode = 0,
+            stdout = stdout,
+            stderr = "",
+            timedOut = false,
+        })
+    end
+"""
+
+
+class ServiceClockTests(LuauHarness):
+    """H-3: a backward wall-clock step must not suppress polls or Refresh."""
+
+    def run_service(self, checks: str, *, monotonic: bool) -> None:
+        prefix = (
+            f"local HAS_MONOTONIC = {'true' if monotonic else 'false'}\n"
+            + textwrap.dedent(SERVICE_HOST_PREFIX)
+        )
+        self.run_entry("service.luau", prefix, checks)
+
+    def test_backward_wall_clock_step_with_monotonic_clock(self) -> None:
+        self.run_service(
+            r"""
+            assert(#launches == 1, "service did not start its first fetch")
+            complete(1, "running")
+            assert(stateValues.hydra_status.state == "running")
+
+            -- A clock correction moves wall time back one hour while 31
+            -- seconds really pass: the scheduled poll must run.
+            wallNow -= 3600
+            monotonicNow += 31
+            update()
+            assert(#launches == 2, "scheduled poll was suppressed: " .. #launches)
+            complete(2, "running")
+
+            -- Control: the cooldown still applies to real elapsed time, even
+            -- if the wall clock jumps forward.
+            monotonicNow += 5
+            wallNow += 7200
+            update()
+            onIpc("refresh")
+            assert(#launches == 2, "cooldown ignored: " .. #launches)
+
+            monotonicNow += 30
+            wallNow -= 86400
+            onIpc("refresh")
+            assert(#launches == 3, "Refresh was suppressed: " .. #launches)
+            assert(string.find(launches[3].command, "--force-refresh", 1, true))
+            """,
+            monotonic=True,
+        )
+
+    def test_backward_wall_clock_step_without_monotonic_clock(self) -> None:
+        self.run_service(
+            r"""
+            assert(#launches == 1)
+            complete(1, "running")
+
+            -- Control: a forward step inside the cooldown is still throttled.
+            wallNow += 5
+            update()
+            assert(#launches == 1, "cooldown ignored")
+
+            wallNow -= 3600
+            update()
+            assert(#launches == 2, "scheduled poll was suppressed: " .. #launches)
+            complete(2, "running")
+
+            wallNow -= 60
+            onIpc("refresh")
+            assert(#launches == 3, "Refresh was suppressed: " .. #launches)
+            """,
+            monotonic=False,
+        )
+
+
+class LuauPresentationTests(LuauHarness):
+    """Exercise the production widget and panel render paths in a mock host."""
 
     def test_widget_render_keeps_text_and_error_chrome_consistent(self) -> None:
         prefix = r"""
