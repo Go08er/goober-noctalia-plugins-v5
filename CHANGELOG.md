@@ -2,6 +2,28 @@
 
 All notable staging changes will be recorded here.
 
+## Unreleased — HUE 0.4.2
+
+### Hydra Update Examiner 0.4.2
+
+- Recheck a finished gate up to three times, 2, 4 and 8 hours apart: Hydra
+  can restart a build under the same ID. Refresh now rereads a finished gate
+  and its blocker counts, and an empty blocker list is no longer final.
+- Read the shared cache only while holding its lock, so two sessions can no
+  longer undo each other's results or repeat each other's requests.
+- Keep polling and Refresh working after the system clock is set back.
+- Stop the helper after 50 seconds, or when the service that started it
+  exits, and keep its requests in its own process group. A timeout or plugin
+  unload can no longer leave a request running or the cache locked.
+- Treat malformed evaluation counts as a failed refresh, so the last result is
+  marked stale instead of showing wrong numbers as current. A cold refresh
+  starts about 35 fewer processes.
+- Translate all status text, including the tooltip, gate states and errors.
+  The helper now reports facts and keys instead of English text. "Canceled"
+  uses US spelling.
+- Run the offline tests without Git history. The live comparator no longer
+  reports the removed click hint as a difference.
+
 ## 2026-09-23 — HUE 0.4.1 and Wall-in-One companion 0.1.3
 
 ### Hydra Update Examiner 0.4.1
