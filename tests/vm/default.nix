@@ -43,6 +43,16 @@ let
 
       printf '%s\n' "$url" >> /tmp/noctalia-vm-curl.log
 
+      # The unload check makes every Hydra request hang. Like a real curl
+      # process, a TERM ends the request and its sleeper.
+      if [[ -e /tmp/noctalia-vm-slow-curl && "$url" == https://hydra.nixos.org/* ]]; then
+        sleep 117 &
+        sleeper=$!
+        trap 'kill "$sleeper" 2>/dev/null || true; exit 143' TERM INT
+        wait "$sleeper" || true
+        exit 28
+      fi
+
       case "$url" in
         "https://channels.nixos.org/nixos-unstable/git-revision")
           printf '%s\n' "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -271,6 +281,7 @@ pkgs.testers.runNixOSTest (
     testScript = ''
       import pathlib
       import shlex
+      from datetime import timedelta
 
       journal = "journalctl -u noctalia-vm-session.service -b --no-pager"
 
@@ -639,6 +650,37 @@ pkgs.testers.runNixOSTest (
           f"{empty_result} -format %k info:"
       ))
       assert empty_colors <= 2, f"glyph search did not clear its result: {empty_colors} colors"
+
+      # Noctalia cannot cancel runAsync work when a plugin unloads. Disable
+      # the plugin while its helper waits on a hung request, then require the
+      # helper's own limits to end every descendant and release the cache lock.
+      helper_tree = (
+          "pgrep -u ${testUser} -f 'hydra-channel-progress|sleep 117' || "
+          "pgrep -u ${testUser} -x 'curl|timeout'"
+      )
+      lock = "${cacheRoot}/hydra-update-examiner/state.lock"
+      machine.fail(helper_tree)
+      machine.succeed("touch /tmp/noctalia-vm-slow-curl")
+      assert noctalia_msg(
+          "plugin ${serviceId} all force-refresh"
+      ).strip() == "ok: dispatched 1"
+      machine.wait_until_succeeds("pgrep -u ${testUser} -fx 'sleep 117'", timeout=30)
+      machine.fail(f"flock -n {lock} true")
+      # Every live helper descendant shares one process group, the one the
+      # host signals at its own timeout; no request runs in a group of its own.
+      tree = machine.succeed(
+          "{ pgrep -u ${testUser} -f 'hydra-channel-progress|sleep 117'; "
+          "pgrep -u ${testUser} -x 'curl|timeout'; } | sort -u | paste -sd,"
+      ).strip()
+      groups = set(machine.succeed(f"ps -o pgid= -p {tree}").split())
+      assert len(groups) == 1, f"helper tree {tree} spans process groups {groups}"
+      assert noctalia_msg("plugins disable ${pluginId}").strip() == "ok"
+      wait_log("stopping service '${serviceId}' (no longer active)")
+      # The host did not cancel the fetch: the helper is still running.
+      machine.succeed("pgrep -u ${testUser} -f hydra-channel-progress")
+      machine.wait_until_fails(helper_tree, timeout=timedelta(seconds=70))
+      machine.succeed(f"flock -n {lock} true")
+      machine.succeed("rm /tmp/noctalia-vm-slow-curl")
 
       logs = machine.succeed(journal)
       for forbidden in (
