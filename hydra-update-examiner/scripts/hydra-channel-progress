@@ -215,11 +215,33 @@ epoch_now() {
   fi
 }
 
+# A timestamp in the future means the clock was set back after it was written.
+# For a cached observation that makes it due: one fetch re-anchors it at the
+# corrected time. Retry attempts use retry_schedule instead.
 age_is_due() {
   local timestamp="${1:-0}"
   local ttl="$2"
   [[ "$timestamp" =~ ^[0-9]+$ ]] || return 0
   (( timestamp <= 0 || now < timestamp || now - timestamp >= ttl ))
+}
+
+# Set the variable named $1 to due, wait or reanchor for an automatic retry
+# attempt. $2 is the latest attempt time (0 if none), $3 the time of the last
+# observation and $4 the spacing. Spacing runs from the latest attempt, or from
+# the observation before any attempt. An attempt dated in the future (the clock
+# was set back after it) is re-anchored on now, not repeated. An observation
+# dated in the future makes one attempt due, which records the corrected time.
+retry_schedule() {
+  local attempted="$2" observed="$3" spacing="$4"
+  if (( attempted > now )); then
+    printf -v "$1" 'reanchor'
+  elif (( attempted > 0 )); then
+    if (( now - attempted >= spacing )); then printf -v "$1" 'due'; else printf -v "$1" 'wait'; fi
+  elif age_is_due "$observed" "$spacing"; then
+    printf -v "$1" 'due'
+  else
+    printf -v "$1" 'wait'
+  fi
 }
 
 # No conditional-request validators are sent.  The candidate list, eval HTML,
@@ -978,7 +1000,7 @@ refresh_gate() {
   load_entry_fields
   local published terminal checked id json build_id build_finished build_status starttime status nixname gate_rev
   local old_id old_finished old_status fetch_status=0 ttl="$GATE_TTL_SECONDS" revalidations=0 changed=0
-  local last_attempt
+  local schedule recheck
   published="$(entry_string '.candidate.published')"
   terminal="$(entry_string '.gate.terminal')"
   [[ "$published" == "true" || -z "$gate_job" ]] && return 0
@@ -987,9 +1009,12 @@ refresh_gate() {
     revalidations="$(entry_number '.gate.revalidationAttempts')"
     if (( force_refresh == 0 )); then
       (( revalidations < TERMINAL_GATE_MAX_REVALIDATIONS )) || return 0
-      last_attempt="$(entry_number '.gate.revalidationAttemptedAt')"
-      (( last_attempt > checked )) || last_attempt="$checked"
-      age_is_due "$last_attempt" "$((TERMINAL_GATE_REVALIDATION_SECONDS << revalidations))" || return 0
+      retry_schedule schedule "$(entry_number '.gate.revalidationAttemptedAt')" "$checked" \
+        "$((TERMINAL_GATE_REVALIDATION_SECONDS << revalidations))"
+      if [[ "$schedule" == reanchor ]]; then
+        entry_json="$(jq -c --argjson now "$now" '.gate.revalidationAttemptedAt = $now' <<< "$entry_json")"
+      fi
+      [[ "$schedule" == due ]] || return 0
       revalidations=$((revalidations + 1))
       record_gate_recheck_attempt "$revalidations" "$(entry_number '.gate.id')"
     fi
@@ -1079,8 +1104,12 @@ refresh_gate() {
     gate_changed=1
     changed=1
   fi
-  # A changed gate starts a fresh revalidation schedule once it finishes.
+  # A changed gate starts a fresh revalidation schedule once it finishes. A
+  # successful recheck of an unchanged finished gate, automatic or by Refresh,
+  # is the latest attempt that spaces the next one.
   (( changed == 1 )) && revalidations=0
+  recheck=false
+  [[ "$terminal" == true && "$changed" == 0 && "$build_finished" == 1 ]] && recheck=true
   if [[ "$terminal" == "true" && "$build_finished" != "1" ]]; then
     gate_reopened=1
   fi
@@ -1093,7 +1122,8 @@ refresh_gate() {
     --arg status "$status" \
     --arg nixname "$nixname" \
     --arg gateRevision "$gate_rev" \
-    --argjson revalidations "$revalidations" '
+    --argjson revalidations "$revalidations" \
+    --argjson recheck "$recheck" '
       .gate = ((if .gate.id != $id or .gate.finished != $finished or .gate.status != $status
         then {} else (.gate // {}) end) + {
         checkedAt: $checkedAt, id: $id, finished: $finished,
@@ -1103,6 +1133,7 @@ refresh_gate() {
       })
       | if $finished == 1 then .gate.revalidationAttempts = $revalidations
         else del(.gate.revalidationAttempts, .gate.revalidationAttemptedAt) end
+      | if $recheck then .gate.revalidationAttemptedAt = $checkedAt else . end
       | if $gateRevision != "" then .candidate.revision = $gateRevision else . end
     ' <<< "$entry_json")"
   refresh_performed=1
@@ -1111,7 +1142,7 @@ refresh_gate() {
 refresh_constituents() {
   load_entry_fields
   local published terminal gate_id checked json counts failed_count total_count pending_count
-  local attempted attempts
+  local attempted attempts schedule
   local ttl="$CONSTITUENTS_TTL_SECONDS"
   published="$(entry_string '.candidate.published')"
   terminal="$(entry_string '.gate.terminal')"
@@ -1131,7 +1162,11 @@ refresh_constituents() {
     attempts="$(entry_number '.gate.constituentsAttempts')"
     if (( force_refresh == 0 )); then
       (( attempts >= TERMINAL_CONSTITUENTS_MAX_ATTEMPTS )) && return 0
-      age_is_due "$attempted" "$HOT_CONSTITUENTS_TTL_SECONDS" || return 0
+      retry_schedule schedule "$attempted" 0 "$HOT_CONSTITUENTS_TTL_SECONDS"
+      if [[ "$schedule" == reanchor ]]; then
+        entry_json="$(jq -c --argjson now "$now" '.gate.constituentsAttemptedAt = $now' <<< "$entry_json")"
+      fi
+      [[ "$schedule" == due ]] || return 0
     fi
     (( attempts < TERMINAL_CONSTITUENTS_MAX_ATTEMPTS )) && attempts=$((attempts + 1))
     entry_json="$(jq -c --argjson attemptedAt "$now" --argjson attempts "$attempts" '

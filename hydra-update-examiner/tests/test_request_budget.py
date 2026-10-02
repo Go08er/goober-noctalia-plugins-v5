@@ -1091,6 +1091,106 @@ class RequestBudgetTests(unittest.TestCase):
         self.assertEqual(self.urls().count(self.GATE_URL), 1)
         self.assertIs(refreshed["stale"], False)
 
+    def test_clock_correction_does_not_spend_failed_rechecks_at_once(self) -> None:
+        """H3-1: a future checkedAt must not make every failed recheck due."""
+        self.fixture.set_gate(finished=True, buildstatus=1)
+        self.fixture.run()
+        failing = self.fixture.environment(HYDRA_FAKE_FAIL_PATTERN="/job/tested")
+        base = self.ttl("TERMINAL_GATE_REVALIDATION_SECONDS")
+        cap = self.ttl("TERMINAL_GATE_MAX_REVALIDATIONS")
+
+        # The reviewer's probe: the clock is corrected back one hour, then
+        # four polls a minute apart while the gate request fails.
+        corrected = START_TIME - 3600
+        requests = []
+        for minute in range(4):
+            self.fixture.clear_requests()
+            self.fixture.set_now(corrected + 60 * minute)
+            self.fixture.run(env=failing)
+            requests.append(self.urls().count(self.GATE_URL))
+        self.assertEqual(requests, [1, 0, 0, 0])
+        gate = self.cached_gate()
+        self.assertEqual(gate["revalidationAttempts"], 1)
+        self.assertEqual(gate["revalidationAttemptedAt"], corrected)
+        self.assertEqual(gate["checkedAt"], START_TIME)
+
+        # Later attempts keep the doubling spacing from the corrected clock.
+        due = corrected
+        for attempt in range(1, cap):
+            due += base << attempt
+            self.fixture.clear_requests()
+            self.fixture.set_now(due - 1)
+            self.fixture.run(env=failing)
+            self.assertNotIn(self.GATE_URL, self.urls())
+            self.fixture.set_now(due)
+            self.fixture.run(env=failing)
+            self.assertEqual(self.urls().count(self.GATE_URL), 1)
+            self.assertEqual(self.cached_gate()["revalidationAttempts"], attempt + 1)
+
+    def test_attempt_dated_in_the_future_is_reanchored_not_repeated(self) -> None:
+        self.fixture.set_gate(finished=True, buildstatus=1)
+        self.fixture.run()
+        failing = self.fixture.environment(HYDRA_FAKE_FAIL_PATTERN="/job/tested")
+        base = self.ttl("TERMINAL_GATE_REVALIDATION_SECONDS")
+        attempted = START_TIME + base
+        self.fixture.set_now(attempted)
+        self.fixture.run(env=failing)
+        self.assertEqual(self.cached_gate()["revalidationAttemptedAt"], attempted)
+
+        # The clock moves back after that attempt: wait a full interval from
+        # the corrected time instead of retrying at once or after catching up.
+        corrected = attempted - 3600
+        self.fixture.clear_requests()
+        self.fixture.set_now(corrected)
+        self.fixture.run(env=failing)
+        self.assertNotIn(self.GATE_URL, self.urls())
+        gate = self.cached_gate()
+        self.assertEqual((gate["revalidationAttempts"], gate["revalidationAttemptedAt"]), (1, corrected))
+        self.fixture.set_now(corrected + (base << 1) - 1)
+        self.fixture.run(env=failing)
+        self.assertNotIn(self.GATE_URL, self.urls())
+        self.fixture.set_now(corrected + (base << 1))
+        self.fixture.run(env=failing)
+        self.assertEqual(self.urls().count(self.GATE_URL), 1)
+
+    def test_user_refresh_of_a_finished_gate_spaces_the_next_recheck(self) -> None:
+        self.fixture.set_gate(finished=True, buildstatus=1)
+        self.fixture.run()
+        base = self.ttl("TERMINAL_GATE_REVALIDATION_SECONDS")
+        self.fixture.set_now(START_TIME + base)
+        self.fixture.run()
+        self.assertEqual(self.cached_gate()["revalidationAttempts"], 1)
+        refreshed = START_TIME + base + 3 * 3600
+        self.fixture.set_now(refreshed)
+        self.fixture.run(extra_args=("--force-refresh",))
+        gate = self.cached_gate()
+        self.assertEqual((gate["revalidationAttempts"], gate["revalidationAttemptedAt"]), (1, refreshed))
+        self.fixture.clear_requests()
+        self.fixture.set_now(refreshed + (base << 1) - 1)
+        self.fixture.run()
+        self.assertNotIn(self.GATE_URL, self.urls())
+        self.fixture.set_now(refreshed + (base << 1))
+        self.fixture.run()
+        self.assertEqual(self.urls().count(self.GATE_URL), 1)
+
+    def test_constituent_attempt_dated_in_the_future_is_reanchored(self) -> None:
+        self.fixture.set_gate(finished=True)
+        (self.fixture.fixture / "constituents.json").write_text("{}")
+        self.fixture.run()
+        self.assertEqual(self.cached_gate()["constituentsAttempts"], 1)
+        interval = self.ttl("HOT_CONSTITUENTS_TTL_SECONDS")
+        corrected = START_TIME - 3600
+        self.fixture.clear_requests()
+        self.fixture.set_now(corrected)
+        self.fixture.run()
+        self.assertNotIn(self.CONSTITUENTS_URL, self.urls())
+        gate = self.cached_gate()
+        self.assertEqual((gate["constituentsAttempts"], gate["constituentsAttemptedAt"]), (1, corrected))
+        self.fixture.set_now(corrected + interval)
+        self.fixture.run()
+        self.assertIn(self.CONSTITUENTS_URL, self.urls())
+        self.assertEqual(self.cached_gate()["constituentsAttempts"], 2)
+
     def test_restarted_finished_gate_is_detected_by_revalidation(self) -> None:
         self.fixture.set_gate(finished=True, buildstatus=1)
         self.fixture.run()
