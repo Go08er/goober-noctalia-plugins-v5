@@ -1040,11 +1040,56 @@ class RequestBudgetTests(unittest.TestCase):
             # An unchanged finished gate does not reread its final counts.
             self.assertNotIn(self.CONSTITUENTS_URL, self.urls())
             self.assertEqual(payload["state"], "paused")
-            self.assertEqual(self.cached_gate()["revalidations"], index + 1)
+            self.assertEqual(self.cached_gate()["revalidationAttempts"], index + 1)
         self.fixture.clear_requests()
         self.fixture.set_now(due + (base << cap) * 4)
         self.fixture.run()
         self.assertNotIn(self.GATE_URL, self.urls())
+
+    def test_failed_finished_gate_rechecks_are_spaced_and_capped(self) -> None:
+        """A failed recheck counts as an attempt; it does not repeat every poll."""
+        self.fixture.set_gate(finished=True, buildstatus=1)
+        known, _ = self.fixture.run()
+        failing = self.fixture.environment(HYDRA_FAKE_FAIL_PATTERN="/job/tested")
+        base = self.ttl("TERMINAL_GATE_REVALIDATION_SECONDS")
+        cap = self.ttl("TERMINAL_GATE_MAX_REVALIDATIONS")
+
+        # The reviewer's probe: five polls a minute apart once a recheck is due.
+        due = START_TIME + base
+        self.fixture.clear_requests()
+        for minute in range(5):
+            self.fixture.set_now(due + 60 * minute)
+            payload, _ = self.fixture.run(env=failing)
+            self.assertEqual(payload["facts"], known["facts"])
+            if minute == 0:
+                self.assertEqual((payload["state"], payload["error"]), ("stale", "gate_failed"))
+        self.assertEqual(self.urls().count(self.GATE_URL), 1, self.urls())
+        gate = self.cached_gate()
+        self.assertEqual(gate["revalidationAttempts"], 1)
+        self.assertEqual(gate["revalidationAttemptedAt"], due)
+        self.assertEqual(gate["checkedAt"], START_TIME)
+
+        # Later failed attempts keep the doubling spacing and the cap.
+        for attempt in range(1, cap):
+            due += base << attempt
+            self.fixture.clear_requests()
+            self.fixture.set_now(due - 1)
+            self.fixture.run(env=failing)
+            self.assertNotIn(self.GATE_URL, self.urls())
+            self.fixture.set_now(due)
+            self.fixture.run(env=failing)
+            self.assertEqual(self.urls().count(self.GATE_URL), 1)
+            self.assertEqual(self.cached_gate()["revalidationAttempts"], attempt + 1)
+        self.fixture.clear_requests()
+        self.fixture.set_now(due + (base << cap) * 4)
+        self.fixture.run(env=failing)
+        self.assertNotIn(self.GATE_URL, self.urls())
+
+        # A user refresh can still recheck after the cap.
+        self.fixture.clear_requests()
+        refreshed, _ = self.fixture.run(extra_args=("--force-refresh",))
+        self.assertEqual(self.urls().count(self.GATE_URL), 1)
+        self.assertIs(refreshed["stale"], False)
 
     def test_restarted_finished_gate_is_detected_by_revalidation(self) -> None:
         self.fixture.set_gate(finished=True, buildstatus=1)
@@ -1059,7 +1104,8 @@ class RequestBudgetTests(unittest.TestCase):
             self.assertEqual(urls.count(url), 1, urls)
         self.assertEqual(payload["state"], "running")
         self.assertFalse(self.cached_gate()["terminal"])
-        self.assertNotIn("revalidations", self.cached_gate())
+        self.assertNotIn("revalidationAttempts", self.cached_gate())
+        self.assertNotIn("revalidationAttemptedAt", self.cached_gate())
 
     def test_previous_cache_schema_is_refetched_without_reusing_poisoned_counts(self) -> None:
         self.fixture.set_gate(finished=True)

@@ -6,9 +6,10 @@ All notable staging changes will be recorded here.
 
 ### Hydra Update Examiner 0.4.2
 
-- Recheck a finished gate up to three times, 2, 4 and 8 hours apart: Hydra
-  can restart a build under the same ID. Refresh now rereads a finished gate
-  and its blocker counts, and an empty blocker list is no longer final.
+- Make up to three recheck attempts for a finished gate, 2, 4 and 8 hours
+  apart, failed attempts included: Hydra can restart a build under the same
+  ID. Refresh now rereads a finished gate and its blocker counts, and an empty
+  blocker list is no longer final.
 - Read the shared cache only while holding its lock, so two sessions can no
   longer undo each other's results or repeat each other's requests.
 - Keep polling and Refresh working after the system clock is set back.

@@ -332,9 +332,9 @@ responses. Stable aliases normally keep their resolved release indefinitely;
 if the expected May/November release does not exist yet, the cached fallback is
 marked provisional and discovery retries once per day until it appears.
 
-Hydra can restart a finished build under the same ID, so a finished gate is
-rechecked up to three times, 2, 4 and 8 hours apart. If it is running again,
-its gate, blocker and eval counts are read at once. Blocker counts of a finished
+Hydra can restart a finished build under the same ID, so a finished gate gets
+up to three recheck attempts, 2, 4 and 8 hours apart; a failed attempt counts
+too. If it is running again, its gate, blocker and eval counts are read at once. Blocker counts of a finished
 gate are final only when a non-empty list was read after it finished. If they
 cannot be fetched or validated, or the list is empty, known gate status remains
 visible and the counts are retried at least fifteen minutes apart, at most three

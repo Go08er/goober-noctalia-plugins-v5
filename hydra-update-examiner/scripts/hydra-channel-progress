@@ -23,9 +23,10 @@ readonly HOT_GATE_TTL_SECONDS=300
 readonly CONSTITUENTS_TTL_SECONDS=21600
 readonly HOT_CONSTITUENTS_TTL_SECONDS=900
 readonly TERMINAL_CONSTITUENTS_MAX_ATTEMPTS=3
-# Hydra can restart a finished build under the same id, so a finished gate is
-# rechecked a few times at doubling intervals (2, 4 and 8 hours apart) rather
-# than trusted forever. A user refresh always rechecks it.
+# Hydra can restart a finished build under the same id, so a finished gate gets
+# a few recheck attempts at doubling intervals (2, 4 and 8 hours apart) rather
+# than being trusted forever. Failed attempts count too. A user refresh always
+# rechecks it.
 readonly TERMINAL_GATE_REVALIDATION_SECONDS=7200
 readonly TERMINAL_GATE_MAX_REVALIDATIONS=3
 readonly PROVISIONAL_DISCOVERY_TTL_SECONDS=86400
@@ -953,20 +954,44 @@ mark_published_candidate() {
   fi
 }
 
+# Count a finished-gate recheck before its request: write the attempt to the
+# cache on top of the snapshot this run started from. A failed or interrupted
+# recheck then still counts toward the cap and its spacing, while the result
+# shown and cached stays the earlier coherent snapshot until a run succeeds.
+record_gate_recheck_attempt() {
+  local attempts="$1" gate_id="$2" updated current
+  # shellcheck disable=SC2016 # $attempts and $now are jq variables.
+  local filter='.gate.revalidationAttempts = $attempts | .gate.revalidationAttemptedAt = $now'
+  entry_json="$(jq -c --argjson attempts "$attempts" --argjson now "$now" "$filter" <<< "$entry_json")"
+  if updated="$(jq -c --argjson attempts "$attempts" --argjson now "$now" --argjson id "$gate_id" \
+    "if .gate.terminal == true and .gate.id == \$id then $filter else . end" \
+    <<< "$original_entry_json")"; then
+    original_entry_json="$updated"
+    current="$entry_json"
+    entry_json="$original_entry_json"
+    write_cache || true
+    entry_json="$current"
+  fi
+}
+
 refresh_gate() {
   load_entry_fields
   local published terminal checked id json build_id build_finished build_status starttime status nixname gate_rev
   local old_id old_finished old_status fetch_status=0 ttl="$GATE_TTL_SECONDS" revalidations=0 changed=0
+  local last_attempt
   published="$(entry_string '.candidate.published')"
   terminal="$(entry_string '.gate.terminal')"
   [[ "$published" == "true" || -z "$gate_job" ]] && return 0
   checked="$(entry_number '.gate.checkedAt')"
   if [[ "$terminal" == "true" ]]; then
-    revalidations="$(entry_number '.gate.revalidations')"
+    revalidations="$(entry_number '.gate.revalidationAttempts')"
     if (( force_refresh == 0 )); then
       (( revalidations < TERMINAL_GATE_MAX_REVALIDATIONS )) || return 0
-      age_is_due "$checked" "$((TERMINAL_GATE_REVALIDATION_SECONDS << revalidations))" || return 0
+      last_attempt="$(entry_number '.gate.revalidationAttemptedAt')"
+      (( last_attempt > checked )) || last_attempt="$checked"
+      age_is_due "$last_attempt" "$((TERMINAL_GATE_REVALIDATION_SECONDS << revalidations))" || return 0
       revalidations=$((revalidations + 1))
+      record_gate_recheck_attempt "$revalidations" "$(entry_number '.gate.id')"
     fi
   else
     if gate_data_is_hot; then
@@ -1076,8 +1101,8 @@ refresh_gate() {
         nixname: $nixname, gateRevision: $gateRevision,
         terminal: ($finished == 1)
       })
-      | if $finished == 1 then .gate.revalidations = $revalidations
-        else del(.gate.revalidations) end
+      | if $finished == 1 then .gate.revalidationAttempts = $revalidations
+        else del(.gate.revalidationAttempts, .gate.revalidationAttemptedAt) end
       | if $gateRevision != "" then .candidate.revision = $gateRevision else . end
     ' <<< "$entry_json")"
   refresh_performed=1
