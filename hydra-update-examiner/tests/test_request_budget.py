@@ -1531,6 +1531,49 @@ class RequestBudgetTests(unittest.TestCase):
                 progress = json.loads(self.fixture.cache_file.read_text())["entry"]["progress"]
                 self.assertEqual((progress["queued"], progress["total"]), (queued, total))
 
+    def test_tab_spacing_entities_and_duplicates(self) -> None:
+        """H3-2: recognize spaced tabs; reject ambiguous or duplicate counts."""
+        self.fixture.run()
+        original = self.fixture.cache_file.read_bytes()
+        page = self.fixture.fixture / "eval.html"
+        valid = page.read_text()
+        tab = "Queued Jobs (10)"
+        fresh = {
+            "two spaces": ("Queued Jobs  (10)", 10, 100),
+            "nbsp": ("Queued Jobs&nbsp;(10)", 10, 100),
+            "numeric nbsp": ("Queued Jobs&#160;(10)", 10, 100),
+            "newline": ("Queued Jobs\n    (10)", 10, 100),
+            "identical duplicate": ("Queued Jobs (10)</li><li>Queued Jobs (10)", 10, 100),
+            "absent": (None, 0, 90),
+            "longer label": ("Queued Jobs Extra (NaN)", 0, 90),
+        }
+        stale = {
+            "two spaces": "Queued Jobs  (NaN)",
+            "nbsp": "Queued Jobs&nbsp;(NaN)",
+            "later invalid duplicate": "Queued Jobs (0)</li><li>Queued Jobs (NaN)",
+            "different duplicates": "Queued Jobs (0)</li><li>Queued Jobs (10)",
+            "no count": "Queued Jobs",
+        }
+        for label, (replacement, queued, total) in fresh.items():
+            with self.subTest(fresh=label):
+                self.fixture.cache_file.write_bytes(original)
+                html = (valid.replace(f"<li>{tab}</li>", "") if replacement is None
+                        else valid.replace(tab, replacement))
+                page.write_text(html)
+                payload, completed = self.fixture.run(extra_args=("--force-refresh",))
+                self.assertIs(payload["stale"], False)
+                self.assertEqual(completed.stderr, "")
+                progress = json.loads(self.fixture.cache_file.read_text())["entry"]["progress"]
+                self.assertEqual((progress["queued"], progress["total"]), (queued, total))
+        for label, replacement in stale.items():
+            with self.subTest(stale=label):
+                self.fixture.cache_file.write_bytes(original)
+                page.write_text(valid.replace(tab, replacement))
+                payload, completed = self.fixture.run(extra_args=("--force-refresh",))
+                self.assertEqual((payload["state"], payload["error"]), ("stale", "eval_counts_invalid"))
+                self.assertEqual(self.fixture.cache_file.read_bytes(), original)
+                self.assertEqual(completed.stderr, "")
+
     def test_eval_counts_are_decimal_and_valid_counts_stay_fresh(self) -> None:
         self.fixture.run()
         page = self.fixture.fixture / "eval.html"

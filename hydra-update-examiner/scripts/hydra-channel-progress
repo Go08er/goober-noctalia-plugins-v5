@@ -446,23 +446,46 @@ acquire_single_flight() {
 }
 
 # Set the variable named $1 to the job count of the eval tab labeled $2 in $3.
-# A tab is its label followed by a parenthesized token, as in "Queued Jobs (10)";
-# an absent tab counts 0. A present tab's whole token must be a decimal of at
-# most MAX_COUNT_DIGITS digits, read in base 10 so a leading zero never means
-# octal. Any other token (-1, NaN, 1e3, 8.5, empty, unterminated) fails.
+# A tab is its label, optional whitespace (including &nbsp; and other common
+# whitespace entities) and a parenthesized token, as in "Queued Jobs (10)". A
+# label continued by another word, as in "Queued Jobs Extra", is a different
+# tab. A tab whose label never occurs is absent and counts 0. Otherwise every
+# occurrence needs a token that is a decimal of at most MAX_COUNT_DIGITS digits,
+# read in base 10 so a leading zero never means octal, and repeated tabs must
+# agree. Anything else, such as -1, NaN, 1e3, 8.5 or a label without a count,
+# fails.
 parse_count() {
-  local tab="$2 (" rest token
-  if [[ "$3" != *"$tab"* ]]; then
-    printf -v "$1" '0'
-    return 0
-  fi
-  rest="${3#*"$tab"}"
-  [[ "$rest" == *")"* ]] || return 1
-  token="${rest%%)*}"
-  if ! [[ "$token" =~ ^[0-9]+$ ]] || (( ${#token} > MAX_COUNT_DIGITS )); then
-    return 1
-  fi
-  printf -v "$1" '%s' "$((10#$token))"
+  local label="$2" text="$3" before after token value found=""
+  while [[ "$text" == *"$label"* ]]; do
+    before="${text%%"$label"*}"
+    after="${text#*"$label"}"
+    text="$after"
+    [[ "$before" == *[[:alnum:]] ]] && continue
+    while :; do
+      after="${after#"${after%%[![:space:]]*}"}"
+      case "$after" in
+        $'\xc2\xa0'*) after="${after:2}" ;;
+        '&#32;'*) after="${after:5}" ;;
+        '&nbsp;'*|'&ensp;'*|'&emsp;'*|'&#160;'*|'&#xa0;'*|'&#xA0;'*|'&#x20;'*) after="${after:6}" ;;
+        '&thinsp;'*) after="${after:8}" ;;
+        *) break ;;
+      esac
+    done
+    case "$after" in
+      '('*) after="${after:1}" ;;
+      [[:alnum:]]*) continue ;;
+      *) return 1 ;;
+    esac
+    [[ "$after" == *")"* ]] || return 1
+    token="${after%%)*}"
+    if ! [[ "$token" =~ ^[0-9]+$ ]] || (( ${#token} > MAX_COUNT_DIGITS )); then
+      return 1
+    fi
+    value=$((10#$token))
+    [[ -z "$found" || "$found" == "$value" ]] || return 1
+    found="$value"
+  done
+  printf -v "$1" '%s' "${found:-0}"
 }
 
 build_status_label() {
