@@ -1329,6 +1329,54 @@ class RequestBudgetTests(unittest.TestCase):
             parent.stdout.close()
             kill_session(parent.pid)
 
+    def test_malformed_eval_counts_use_the_stale_fallback(self) -> None:
+        """H-5: HTML counts are bounded decimals, validated before arithmetic."""
+        self.fixture.run()
+        original = self.fixture.cache_file.read_bytes()
+        page = self.fixture.fixture / "eval.html"
+        valid = page.read_text()
+        # The last value wraps to a negative total, which the old guard already
+        # caught; it is kept as a control.
+        for count in ("18446744073709551626", "1" * 300, "9223372036854775808"):
+            with self.subTest(count=count[:24]):
+                self.fixture.cache_file.write_bytes(original)
+                page.write_text(valid.replace("Queued Jobs (10)", f"Queued Jobs ({count})"))
+                payload, completed = self.fixture.run(extra_args=("--force-refresh",))
+                self.assertEqual(payload["state"], "stale")
+                self.assertIs(payload["stale"], True)
+                self.assertIn("could not parse job counts", payload["error"])
+                self.assertEqual(self.fixture.cache_file.read_bytes(), original)
+                self.assertEqual(completed.stderr, "")
+
+    def test_eval_counts_are_decimal_and_valid_counts_stay_fresh(self) -> None:
+        self.fixture.run()
+        page = self.fixture.fixture / "eval.html"
+        valid = page.read_text()
+        for count, queued, total in (("08", 8, 98), ("25", 25, 115)):
+            with self.subTest(count=count):
+                page.write_text(valid.replace("Queued Jobs (10)", f"Queued Jobs ({count})"))
+                payload, completed = self.fixture.run(extra_args=("--force-refresh",))
+                self.assertIs(payload["stale"], False)
+                self.assertEqual(payload["state"], "running")
+                self.assertEqual(completed.stderr, "")
+                progress = json.loads(self.fixture.cache_file.read_text())["entry"]["progress"]
+                self.assertEqual((progress["queued"], progress["total"]), (queued, total))
+
+    def test_malformed_eval_ids_use_the_stale_fallback(self) -> None:
+        self.fixture.run()
+        original = self.fixture.cache_file.read_bytes()
+        for eval_id in ("0424242", "1" * 30):
+            with self.subTest(eval_id=eval_id[:24]):
+                self.fixture.cache_file.write_bytes(original)
+                (self.fixture.fixture / "evals.html").write_text(
+                    f'<a href="/eval/{eval_id}">latest evaluation</a>\n'
+                )
+                payload, completed = self.fixture.run(extra_args=("--force-refresh",))
+                self.assertEqual(payload["state"], "stale")
+                self.assertIn("Could not find the latest", payload["error"])
+                self.assertEqual(self.fixture.cache_file.read_bytes(), original)
+                self.assertEqual(completed.stderr, "")
+
     def test_two_cold_callers_share_one_fetch(self) -> None:
         env = self.fixture.environment(HYDRA_FAKE_DELAY="0.08")
         command = [str(HELPER), "--channel", "nixos-unstable"]

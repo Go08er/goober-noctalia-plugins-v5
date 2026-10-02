@@ -7,6 +7,9 @@ export LC_ALL
 readonly CACHE_SCHEMA=3
 readonly MAX_CACHE_BYTES=65536
 readonly MAX_RESPONSE_BYTES=16777216
+# Hydra's eval tabs show job counts far below a billion. Nine digits keep the
+# sum of all seven tabs exact in Bash and in jq.
+readonly MAX_COUNT_DIGITS=9
 # These lifetimes reflect the endpoints' actual volatility: channel revisions
 # roll only around publication, candidate ids change less often than evaluation
 # counts, and gate/constituent data sits between those two rates.
@@ -478,13 +481,17 @@ acquire_single_flight() {
   return 1
 }
 
-get_count() {
-  local label="$1"
-  local source="$2"
-  printf '%s\n' "$source" |
-    grep -Eo "$label \\([0-9]+\\)" |
-    head -n1 |
-    tr -cd '0-9'
+# Set the variable named $1 to the count shown as "$2 (N)" in $3, or to 0 when
+# that tab is absent. Fail unless N is a decimal of at most MAX_COUNT_DIGITS
+# digits; it is read as base 10, so a leading zero never means octal.
+parse_count() {
+  local count_pattern="$2 \\(([0-9]+)\\)"
+  if [[ "$3" =~ $count_pattern ]]; then
+    (( ${#BASH_REMATCH[1]} <= MAX_COUNT_DIGITS )) || return 1
+    printf -v "$1" '%s' "$((10#${BASH_REMATCH[1]}))"
+  else
+    printf -v "$1" '0'
+  fi
 }
 
 build_status_label() {
@@ -743,7 +750,9 @@ entry_number() {
   local fallback="${2:-0}"
   local value
   value="${entry_fields[$query]-}"
-  if [[ "$value" =~ ^[0-9]+$ ]]; then
+  # Canonical decimals only: no leading zero (octal) and at most 16 digits, so
+  # sums and percentages of cached values cannot overflow Bash arithmetic.
+  if [[ "$value" =~ ^(0|[1-9][0-9]{0,15})$ ]]; then
     printf '%s' "$value"
   else
     printf '%s' "$fallback"
@@ -861,13 +870,11 @@ refresh_candidate_identity() {
     refresh_error="Could not find the latest $project:$jobset evaluation."
     return 1
   fi
-  new_id="$(
-    printf '%s\n' "$identity_html" |
-      grep -Eo '/eval/[0-9]+' |
-      head -n1 |
-      tr -cd '0-9'
-  )"
-  if ! [[ "$new_id" =~ ^[0-9]+$ ]]; then
+  new_id=""
+  if [[ "$identity_html" =~ /eval/([0-9]+) ]]; then
+    new_id="${BASH_REMATCH[1]}"
+  fi
+  if ! [[ "$new_id" =~ ^[1-9][0-9]{0,15}$ ]]; then
     refresh_error="Could not find the latest $project:$jobset evaluation."
     return 1
   fi
@@ -894,7 +901,7 @@ refresh_candidate_identity() {
 
 refresh_eval_progress() {
   load_entry_fields
-  local id checked published terminal html summary revision
+  local id checked published terminal html summary revision updated
   local q ss sf ns nf ab nj parsed_total
   id="$(entry_number '.candidate.id')"
   checked="$(entry_number '.progress.checkedAt')"
@@ -916,15 +923,18 @@ refresh_eval_progress() {
     printf '%s\n' "$html" |
       sed -n '/<ul class="nav nav-tabs"/,/<div class="tab-content">/p; /<div class="tab-content">/q' || true
   )"
-  q="$(get_count "Queued Jobs" "$summary")"
-  ss="$(get_count "Still Succeeding Jobs" "$summary")"
-  sf="$(get_count "Still Failing Jobs" "$summary")"
-  ns="$(get_count "Newly Succeeding Jobs" "$summary")"
-  nf="$(get_count "Newly Failing Jobs" "$summary")"
-  ab="$(get_count "Aborted / Timed out Jobs" "$summary")"
-  nj="$(get_count "New Jobs" "$summary")"
-  q="${q:-0}"; ss="${ss:-0}"; sf="${sf:-0}"; ns="${ns:-0}"
-  nf="${nf:-0}"; ab="${ab:-0}"; nj="${nj:-0}"
+  # Validate every count before any arithmetic. A malformed count fails this
+  # stage, so the previous snapshot is shown as stale, never as fresh.
+  if ! parse_count q "Queued Jobs" "$summary" \
+    || ! parse_count ss "Still Succeeding Jobs" "$summary" \
+    || ! parse_count sf "Still Failing Jobs" "$summary" \
+    || ! parse_count ns "Newly Succeeding Jobs" "$summary" \
+    || ! parse_count nf "Newly Failing Jobs" "$summary" \
+    || ! parse_count ab "Aborted / Timed out Jobs" "$summary" \
+    || ! parse_count nj "New Jobs" "$summary"; then
+    refresh_error="Found eval $id, but could not parse job counts."
+    return 1
+  fi
   parsed_total=$((q + ss + sf + ns + nf + ab + nj))
   if (( parsed_total <= 0 )); then
     refresh_error="Found eval $id, but could not parse job counts."
@@ -934,7 +944,7 @@ refresh_eval_progress() {
   if [[ -z "$revision" ]]; then
     revision="$(entry_string '.candidate.revision')"
   fi
-  entry_json="$(jq -c \
+  if ! updated="$(jq -c \
     --arg revision "$revision" \
     --argjson checkedAt "$now" \
     --argjson queued "$q" \
@@ -951,7 +961,11 @@ refresh_eval_progress() {
           stillFail: $stillFail, nowSucceed: $nowSucceed, nowFail: $nowFail,
           aborted: $aborted, newJobs: $newJobs, total: $total
         }
-    ' <<< "$entry_json")"
+    ' <<< "$entry_json")"; then
+    refresh_error="Found eval $id, but could not parse job counts."
+    return 1
+  fi
+  entry_json="$updated"
   refresh_performed=1
   progress_refreshed=1
 }
