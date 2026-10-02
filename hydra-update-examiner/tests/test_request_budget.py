@@ -25,7 +25,7 @@ import unittest
 from pathlib import Path
 
 import compare_live
-from presentation_facts import presentation_projection
+from presentation_facts import GATE_FACTS, presentation_projection
 
 
 PLUGIN = Path(__file__).resolve().parents[1]
@@ -488,20 +488,10 @@ class RequestBudgetTests(unittest.TestCase):
         return presentation_projection(payload)
 
     @staticmethod
-    def tooltip_facts(payload: dict[str, object]) -> dict[str, str]:
-        prefixes = (
-            "Hydra eval:",
-            "Candidate progress:",
-            "Pending jobs:",
-            "Failed/aborted:",
-            "Eval revision:",
-            "Channel revision:",
-        )
-        lines = str(payload.get("tooltip", "")).splitlines()
-        return {
-            prefix: next((line for line in lines if line.startswith(prefix)), "")
-            for prefix in prefixes
-        }
+    def blockers(payload: dict[str, object]) -> tuple[object, object, object]:
+        facts = payload["facts"]
+        assert isinstance(facts, dict)
+        return (facts.get("gateFailed"), facts.get("gatePending"), facts.get("gateTotal"))
 
     def test_cold_cache_and_immediate_reuse(self) -> None:
         first, _ = self.fixture.run()
@@ -581,7 +571,7 @@ class RequestBudgetTests(unittest.TestCase):
         urls = [request[2] for request in self.fixture.requests()]
         self.assertIn(f"https://hydra.nixos.org/eval/{next_eval}", urls)
         self.assertNotIn(f"https://hydra.nixos.org/eval/{EVAL_ID}", urls)
-        self.assertIn(f"#{next_eval}", str(payload["tooltip"]))
+        self.assertEqual(payload["facts"]["evalId"], int(next_eval))
         cache = json.loads(self.fixture.cache_file.read_text(encoding="utf-8"))
         self.assertEqual(cache["entry"]["candidate"]["id"], int(next_eval))
 
@@ -696,14 +686,14 @@ class RequestBudgetTests(unittest.TestCase):
         self.assertEqual(new["state"], "published-paused")
         self.assertEqual(new["presentationState"], "launched")
         # The visual payload and all already-known eval facts stay compatible.
-        # Gate lines are intentionally excluded: a cold published short-circuit
+        # Gate facts are intentionally excluded: a cold published short-circuit
         # cannot know them without violating the no-gate/no-constituents rule.
         old_view = self.presentation_projection(old)
         new_view = self.presentation_projection(new)
-        old_view.pop("tooltip")
-        new_view.pop("tooltip")
+        for key in GATE_FACTS:
+            old_view.pop(key)
+            new_view.pop(key)
         self.assertEqual(new_view, old_view)
-        self.assertEqual(self.tooltip_facts(new), self.tooltip_facts(old))
         self.assertEqual(len(urls), 3, urls)
         self.assertNotIn(f"https://hydra.nixos.org/eval/{EVAL_ID}/job/tested", urls)
         self.assertNotIn("https://hydra.nixos.org/build/9191/constituents", urls)
@@ -728,9 +718,9 @@ class RequestBudgetTests(unittest.TestCase):
         self.assertEqual(stale["presentationState"], "launched")
         self.assertEqual(stale["text"], "Launched")
         self.assertIs(stale["stale"], True)
-        self.assertIn("Could not find the latest", str(stale["error"]))
+        self.assertEqual(stale["error"], "candidate_unavailable")
         self.assertEqual(stale["url"], known["url"])
-        self.assertIn("last known", str(stale["tooltip"]).lower())
+        self.assertEqual(stale["facts"], known["facts"])
 
     def test_malformed_successful_gate_responses_preserve_last_good_state(self) -> None:
         known, _ = self.fixture.run()
@@ -755,7 +745,7 @@ class RequestBudgetTests(unittest.TestCase):
                 payload, _ = self.fixture.run(extra_args=("--force-refresh",))
                 self.assertEqual(payload["state"], "stale")
                 self.assertEqual(payload["text"], known["text"])
-                self.assertIn("Could not parse", str(payload["error"]))
+                self.assertEqual(payload["error"], "gate_invalid")
                 self.assertEqual(cache.read_bytes(), original)
 
                 cache.unlink()
@@ -817,9 +807,32 @@ class RequestBudgetTests(unittest.TestCase):
         cache = json.loads(self.fixture.cache_file.read_text())
         self.assertEqual(cache["entry"]["gate"]["total"], 10)
 
-    def test_tooltip_does_not_claim_the_wrong_click_binding(self) -> None:
-        payload, _ = self.fixture.run()
-        self.assertNotIn("Right click opens Hydra", payload["tooltip"])
+    def test_helper_output_has_no_user_visible_english(self) -> None:
+        """HUE-1: wording comes from translations, not from the helper."""
+        good, _ = self.fixture.run()
+        self.fixture.set_now(START_TIME + self.ttl("PROGRESS_TTL_SECONDS") + 1)
+        stale, _ = self.fixture.run(
+            env=self.fixture.environment(HYDRA_FAKE_FAIL_PATTERN=f"/eval/{EVAL_ID}")
+        )
+        self.fixture.cache_file.unlink()
+        error, _ = self.fixture.run(
+            env=self.fixture.environment(HYDRA_FAKE_FAIL_PATTERN="/evals")
+        )
+        self.assertEqual(
+            (good["state"], stale["state"], error["state"]), ("running", "stale", "error")
+        )
+        for payload in (good, stale, error):
+            with self.subTest(state=payload["state"]):
+                self.assertNotIn("tooltip", payload)
+                self.assertNotIn("lastGoodTooltip", payload)
+                serialized = json.dumps(payload)
+                for english in ("Gate blockers", "Last known", "Refresh failed",
+                                "Could not", "waiting for", "Right click"):
+                    self.assertNotIn(english, serialized)
+        self.assertEqual(stale["error"], "eval_progress_failed")
+        self.assertEqual(stale["errorParams"], {"eval": EVAL_ID})
+        self.assertEqual(error["error"], "candidate_unavailable")
+        self.assertEqual(error["errorParams"], {"project": "nixos", "jobset": "unstable"})
 
     def test_all_requests_are_https_bounded_and_oversized_body_preserves_cache(self) -> None:
         env = self.fixture.environment(HYDRA_FAKE_REQUIRE_BOUNDS="1")
@@ -832,7 +845,7 @@ class RequestBudgetTests(unittest.TestCase):
         )
         payload, _ = self.fixture.run(extra_args=("--force-refresh",), env=env)
         self.assertEqual(payload["state"], "stale")
-        self.assertIn("Could not refresh blocker constituents", payload["error"])
+        self.assertEqual(payload["error"], "constituents_failed")
         self.assertEqual(self.fixture.cache_file.read_bytes(), original)
 
     def test_terminal_transition_fetches_final_counts_instead_of_freezing_active_counts(self) -> None:
@@ -874,7 +887,7 @@ class RequestBudgetTests(unittest.TestCase):
             payload, _ = self.fixture.run()
             self.assertEqual(payload["state"], "running")
             self.assertNotEqual(payload["text"], "Launched")
-            self.assertIn("Gate blockers: 0 failed, 4 pending / 10", payload["tooltip"])
+            self.assertEqual(self.blockers(payload), (0, 4, 10))
         cache = json.loads(self.fixture.cache_file.read_text())
         self.assertFalse(cache["entry"]["candidate"]["published"])
 
@@ -894,7 +907,7 @@ class RequestBudgetTests(unittest.TestCase):
                 payload, _ = self.fixture.run(extra_args=("--force-refresh",))
                 self.assertEqual(payload["state"], "stale")
                 self.assertEqual(payload["text"], known["text"])
-                self.assertIn("constituents", payload["error"])
+                self.assertIn(payload["error"], ("constituents_failed", "constituents_invalid"))
                 self.assertEqual(self.fixture.cache_file.read_bytes(), original)
                 self.fixture.cache_file.unlink()
                 cold, _ = self.fixture.run()
@@ -963,7 +976,7 @@ class RequestBudgetTests(unittest.TestCase):
         payload, _ = self.fixture.run(extra_args=("--force-refresh",))
         self.assertIn(self.CONSTITUENTS_URL, self.urls())
         self.assertEqual(self.cached_gate()["total"], 10)
-        self.assertIn("Gate blockers: 0 failed, 4 pending / 10", payload["tooltip"])
+        self.assertEqual(self.blockers(payload), (0, 4, 10))
 
     def test_empty_finished_gate_constituents_retry_automatically(self) -> None:
         self.fixture.set_gate(finished=True)
@@ -1087,7 +1100,7 @@ class RequestBudgetTests(unittest.TestCase):
         )
         payload, _ = self.fixture.run()
         self.assertEqual(payload["state"], "paused")
-        self.assertIn("Gate blockers: 0 failed, 1 pending / 2", payload["tooltip"])
+        self.assertEqual(self.blockers(payload), (0, 1, 2))
 
     def test_missing_gate_job_keeps_eval_progress_visible(self) -> None:
         payload, _ = self.fixture.run(
@@ -1098,7 +1111,8 @@ class RequestBudgetTests(unittest.TestCase):
         self.assertEqual(payload["state"], "running")
         self.assertEqual(payload["presentationState"], "running")
         self.assertIs(payload["stale"], False)
-        self.assertIn("gate unresolved: Queued", str(payload["tooltip"]))
+        self.assertEqual(payload["facts"]["detail"], "gate_unresolved")
+        self.assertEqual(payload["facts"]["gateStatus"], "queued")
         self.assertNotIn(
             "https://hydra.nixos.org/build/9191/constituents",
             [row[2] for row in self.fixture.requests()],
@@ -1156,7 +1170,8 @@ class RequestBudgetTests(unittest.TestCase):
         self.assertGreaterEqual(int(stale["staleAgeSeconds"]), age)
         for key in ("text", "icon", "iconColor", "textColor", "url", "channel"):
             self.assertEqual(stale[key], known[key], key)
-        self.assertIn("last known", str(stale["tooltip"]).lower())
+        self.assertEqual(stale["facts"], known["facts"])
+        self.assertEqual(stale["error"], "eval_progress_failed")
         self.assertEqual(len(self.fixture.requests()), 1)
 
     def start_paused_follower(self) -> tuple[subprocess.Popen[str], Path]:
@@ -1329,7 +1344,7 @@ class RequestBudgetTests(unittest.TestCase):
                 payload, completed = self.fixture.run(extra_args=("--force-refresh",))
                 self.assertEqual(payload["state"], "stale")
                 self.assertIs(payload["stale"], True)
-                self.assertIn("could not parse job counts", payload["error"])
+                self.assertEqual(payload["error"], "eval_counts_invalid")
                 self.assertEqual(self.fixture.cache_file.read_bytes(), original)
                 self.assertEqual(completed.stderr, "")
 
@@ -1358,7 +1373,7 @@ class RequestBudgetTests(unittest.TestCase):
                 )
                 payload, completed = self.fixture.run(extra_args=("--force-refresh",))
                 self.assertEqual(payload["state"], "stale")
-                self.assertIn("Could not find the latest", payload["error"])
+                self.assertEqual(payload["error"], "candidate_unavailable")
                 self.assertEqual(self.fixture.cache_file.read_bytes(), original)
                 self.assertEqual(completed.stderr, "")
 
@@ -1404,14 +1419,13 @@ class LiveComparatorTests(unittest.TestCase):
         self.assertIn("Left click refreshes", str(old["tooltip"]))
         self.assertEqual(compare_live.presentation(old), compare_live.presentation(new))
         self.assertEqual(compare_live.presentation(new), presentation_projection(new))
+        self.assertEqual(compare_live.eval_identity(old), "nixos:unstable #424242")
+        self.assertEqual(compare_live.eval_identity(new), "nixos:unstable #424242")
 
         # Readiness, identity, gate and blocker facts are still compared.
-        tooltip = str(new["tooltip"])
-        for line in tooltip.splitlines()[:5]:
-            if not line:
-                continue
-            with self.subTest(line=line):
-                changed = dict(new, tooltip=tooltip.replace(line, line + " (changed)"))
+        for key in ("readiness", "detail", "evalId", "gateStatus", "gateFailed", "gateTotal"):
+            with self.subTest(key=key):
+                changed = dict(new, facts=dict(new["facts"], **{key: "changed"}))
                 self.assertNotEqual(
                     compare_live.presentation(old), compare_live.presentation(changed)
                 )
@@ -1464,7 +1478,7 @@ class HistorylessTests(unittest.TestCase):
 class LuauHarness(unittest.TestCase):
     """Run a production Luau entry after a mock-host prefix."""
 
-    def run_entry(self, entry: str, prefix: str, checks: str) -> None:
+    def run_entry(self, entry: str, prefix: str, checks: str) -> str:
         runtime = discover_luau()
         if runtime is None:
             if os.environ.get("CI"):
@@ -1491,6 +1505,7 @@ class LuauHarness(unittest.TestCase):
                 check=False,
             )
         self.assertEqual(completed.returncode, 0, completed.stdout)
+        return completed.stdout
 
 
 SERVICE_HOST_PREFIX = r"""
@@ -1620,6 +1635,203 @@ class ServiceClockTests(LuauHarness):
             """,
             monotonic=False,
         )
+
+
+def luau_literal(value: object) -> str:
+    """Render decoded JSON as a Luau constructor, as noctalia.json.decode would."""
+    if value is None:
+        return "nil"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, list):
+        return "{" + ", ".join(luau_literal(item) for item in value) + "}"
+    if isinstance(value, dict):
+        return "{" + ", ".join(
+            f"[{json.dumps(key, ensure_ascii=False)}] = {luau_literal(item)}"
+            for key, item in value.items()
+        ) + "}"
+    raise TypeError(value)
+
+
+def translations() -> dict[str, str]:
+    def walk(node: dict[str, object], prefix: str):
+        for key, child in node.items():
+            dotted = f"{prefix}.{key}" if prefix else key
+            if isinstance(child, dict):
+                yield from walk(child, dotted)
+            else:
+                yield dotted, str(child)
+
+    english = json.loads((PLUGIN / "translations" / "en.json").read_text(encoding="utf-8"))
+    return dict(walk(english, ""))
+
+
+# Noctalia's tr: look the key up, substitute {name}; a missing key fails here.
+TRANSLATING_HOST = r"""
+    local TRANSLATIONS = __TRANSLATIONS__
+    noctalia.tr = function(key, arguments)
+        local template = TRANSLATIONS[key]
+        assert(template ~= nil, "missing translation " .. tostring(key))
+        return (string.gsub(template, "{([%w_]+)}", function(name)
+            local value = if arguments ~= nil then arguments[name] else nil
+            if value == nil then
+                return "{" .. name .. "}"
+            end
+            return tostring(value)
+        end))
+    end
+    decoded["payload"] = __PAYLOAD__
+"""
+
+
+class ServiceTranslationTests(LuauHarness):
+    """HUE-1: the service turns helper facts and keys into translated text."""
+
+    def render(
+        self, payload: dict[str, object], catalog: dict[str, str] | None = None
+    ) -> dict[str, str]:
+        prefix = (
+            "local HAS_MONOTONIC = true\n"
+            + textwrap.dedent(SERVICE_HOST_PREFIX)
+            + textwrap.dedent(TRANSLATING_HOST)
+            .replace("__TRANSLATIONS__", luau_literal(catalog or translations()))
+            .replace("__PAYLOAD__", luau_literal(payload))
+        )
+        output = self.run_entry(
+            "service.luau",
+            prefix,
+            r"""
+            complete(1, "payload")
+            local status = stateValues.hydra_status
+            for _, field in ipairs({ "state", "text", "tooltip", "error" }) do
+                print("<<" .. field .. ">>" .. tostring(status[field]) .. "<<end>>")
+            end
+            """,
+        )
+        return dict(re.findall(r"<<(\w+)>>(.*?)<<end>>", output, re.DOTALL))
+
+    @staticmethod
+    def baseline_tooltip(payload: dict[str, object]) -> str:
+        lines = str(payload["tooltip"]).splitlines()
+        lines = [line for line in lines if line != "Left click refreshes. Right click opens Hydra."]
+        return "\n".join(lines).rstrip("\n")
+
+    def test_translated_tooltip_matches_the_baseline_wording(self) -> None:
+        scenarios = {
+            "running": {},
+            "close": {"args": ("--close-threshold", "50")},
+            "failed gate": {"gate": 1},
+            "canceled gate": {"gate": 4},
+            "published": {"gate": 0, "published": True},
+        }
+        for label, scenario in scenarios.items():
+            with self.subTest(scenario=label):
+                fixture = FixtureRun()
+                try:
+                    args = tuple(scenario.get("args", ()))
+                    if "gate" in scenario:
+                        fixture.set_gate(finished=True, buildstatus=scenario["gate"])
+                    new, _ = fixture.run(extra_args=args)
+                    if scenario.get("published"):
+                        # Publish after the gate was cached, as in production.
+                        fixture.set_published(True)
+                        fixture.set_now(START_TIME + 61)
+                        new, _ = fixture.run(extra_args=args)
+                    old, _ = fixture.run(fixture.baseline, extra_args=args)
+                finally:
+                    fixture.close()
+                expected = self.baseline_tooltip(old).replace("Cancelled", "Canceled")
+                rendered = self.render(new)
+                self.assertEqual(rendered["tooltip"], expected)
+                self.assertEqual(rendered["text"], old["text"])
+                self.assertEqual(rendered["state"], old["state"])
+
+    def test_every_displayed_line_comes_from_translations(self) -> None:
+        pseudo = {key: f"«{value}»" for key, value in translations().items()}
+        fixture = FixtureRun()
+        try:
+            fixture.set_published(True)
+            launched, _ = fixture.run()
+            fixture.set_published(False)
+            fixture.set_now(START_TIME + 3601)
+            stale, _ = fixture.run(
+                env=fixture.environment(HYDRA_FAKE_FAIL_PATTERN=f"/eval/{EVAL_ID}")
+            )
+            fixture.cache_file.unlink()
+            error, _ = fixture.run(env=fixture.environment(HYDRA_FAKE_FAIL_PATTERN="/evals"))
+        finally:
+            fixture.close()
+        self.assertEqual(self.render(launched, pseudo)["text"], "«Launched»")
+        for payload in (launched, stale, error):
+            with self.subTest(state=payload["state"]):
+                rendered = self.render(payload, pseudo)
+                for line in rendered["tooltip"].splitlines():
+                    if line:
+                        self.assertRegex(line, r"^«.*»$")
+
+    def test_stale_and_error_wording(self) -> None:
+        fixture = FixtureRun()
+        try:
+            good, _ = fixture.run()
+            fixture.set_now(START_TIME + 61)
+            stale, _ = fixture.run(
+                env=fixture.environment(HYDRA_FAKE_FAIL_PATTERN=f"/eval/{EVAL_ID}")
+            )
+            fixture.cache_file.unlink()
+            error, _ = fixture.run(env=fixture.environment(HYDRA_FAKE_FAIL_PATTERN="/evals"))
+        finally:
+            fixture.close()
+        summary = self.render(good)["tooltip"]
+        rendered = self.render(stale)
+        self.assertEqual(rendered["state"], "stale")
+        self.assertEqual(
+            rendered["tooltip"],
+            summary
+            + "\n\nLast known status: 1 minute(s) old."
+            + "\nRefresh failed; showing the last successful result."
+            + f"\nCould not refresh Hydra evaluation #{EVAL_ID} progress.",
+        )
+        rendered = self.render(error)
+        self.assertEqual((rendered["state"], rendered["text"]), ("error", "ERR"))
+        self.assertEqual(
+            rendered["tooltip"],
+            "Hydra status unavailable.\nCould not find the latest nixos:unstable evaluation.",
+        )
+
+    def test_every_key_the_helper_emits_has_a_translation(self) -> None:
+        source = HELPER.read_text(encoding="utf-8")
+        catalog = translations()
+        errors = set(re.findall(r"\b(?:fail_json|set_refresh_error) ([a-z_]+)", source))
+        errors.update(re.findall(r'"error":"([a-z_]+)"', source))
+        details = set(re.findall(r'\bdetail="([a-z_]+)"', source))
+        mapping = source[source.index("gate_status_key() {"):source.index("status_is_blocked() {")]
+        statuses = set(re.findall(r"\) key=([a-z_]+) ;;", mapping))
+        self.assertGreaterEqual(len(errors), 14)
+        self.assertEqual(len(details), 9)
+        self.assertEqual(len(statuses), 13)
+        expected = (
+            [f"errors.{key}" for key in errors]
+            + [f"detail.{key}" for key in details]
+            + [f"gate_status.{key}" for key in statuses]
+        )
+        self.assertEqual(sorted(key for key in expected if key not in catalog), [])
+
+    def test_user_visible_text_uses_us_spelling(self) -> None:
+        for path in ("translations/en.json", "service.luau", "widget.luau", "panel.luau"):
+            self.assertNotIn("Cancelled", (PLUGIN / path).read_text(encoding="utf-8"), path)
+        self.assertEqual(translations()["gate_status.canceled"], "Canceled")
+        fixture = FixtureRun()
+        try:
+            fixture.set_gate(finished=True, buildstatus=4)
+            payload, _ = fixture.run()
+        finally:
+            fixture.close()
+        self.assertEqual(payload["facts"]["gateStatus"], "canceled")
+        self.assertIn("Canceled", self.render(payload)["tooltip"])
 
 
 class LuauPresentationTests(LuauHarness):

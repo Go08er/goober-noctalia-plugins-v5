@@ -151,6 +151,17 @@ local function publishLoading()
     publishStatus(status)
 end
 
+local function staleTooltip(lastGoodTooltip, ageSeconds, detail)
+    local ageMinutes = math.floor((tonumber(ageSeconds) or 0) / 60)
+    return tostring(lastGoodTooltip)
+        .. "\n\n"
+        .. noctalia.tr("widget.last_known_age", { minutes = ageMinutes })
+        .. "\n"
+        .. noctalia.tr("widget.refresh_failed")
+        .. "\n"
+        .. tostring(detail)
+end
+
 local function publishError(message)
     local detail = tostring(message or noctalia.tr("widget.unavailable"))
     noctalia.log("hydra-update-examiner: " .. detail)
@@ -167,16 +178,13 @@ local function publishError(message)
         if observedAt > 0 and now >= observedAt then
             status.stale_age_seconds = now - observedAt
         end
-        local ageMinutes = math.floor((tonumber(status.stale_age_seconds) or 0) / 60)
         status.last_good_state = tostring(lastGoodStatus.state or "")
         status.last_good_tooltip = tostring(lastGoodStatus.tooltip or "")
-        status.tooltip = tostring(lastGoodStatus.tooltip or noctalia.tr("widget.unavailable"))
-            .. "\n\n"
-            .. noctalia.tr("widget.last_known_age", { minutes = ageMinutes })
-            .. "\n"
-            .. noctalia.tr("widget.refresh_failed")
-            .. "\n"
-            .. detail
+        status.tooltip = staleTooltip(
+            lastGoodStatus.tooltip or noctalia.tr("widget.unavailable"),
+            status.stale_age_seconds,
+            detail
+        )
         publishStatus(status)
         return
     end
@@ -269,11 +277,6 @@ local function inferState(data)
         return "error"
     end
 
-    local tooltip = tostring(data.tooltip or "")
-    if tooltip:find("blocked:", 1, true) ~= nil then
-        return "stalled"
-    end
-
     local readiness = tonumber(text:match("^(%d+)%%$"))
     local threshold = closeThreshold()
     if readiness ~= nil and readiness >= threshold then
@@ -282,14 +285,107 @@ local function inferState(data)
     return "running"
 end
 
-local function normalizeResult(data)
+-- The helper reports stable keys and facts without wording. Everything a user
+-- reads is translated here: errors.<key>, detail.<key>, gate_status.<key> and
+-- the tooltip lines. `Launched` is the helper's protocol label for that state.
+-- Translate a key the helper reported, e.g. gate_status.<key>. tools/validate.py
+-- checks literal keys only; a test checks every key the helper can report.
+local function trReported(group, key, params)
+    return noctalia.tr(group .. "." .. tostring(key), params)
+end
+
+local function displayText(data)
     local text = tostring(data.text or "HYD")
-    local tooltip = tostring(data.tooltip or noctalia.tr("widget.unavailable"))
+    if text == "Launched" then
+        return noctalia.tr("status.launched")
+    end
+    return text
+end
+
+local function errorText(data)
+    local key = tostring(data.error or "")
+    if key == "" then
+        return ""
+    end
+    if key:match("^[%l_]+$") == nil then
+        return key
+    end
+    local params = {}
+    if type(data.errorParams) == "table" then
+        for name, value in pairs(data.errorParams) do
+            if type(name) == "string" then
+                params[name] = tostring(value)
+            end
+        end
+    end
+    return trReported("errors", key, params)
+end
+
+local function factsTooltip(data, text)
+    local facts = data.facts
+    if type(facts) ~= "table" then
+        return nil
+    end
+    local unknown = noctalia.tr("tooltip.unknown")
+    local function fact(value)
+        if value == nil or value == "" then
+            return unknown
+        end
+        return tostring(value)
+    end
+    local gate = fact(facts.gateLabel)
+    local status = trReported("gate_status", facts.gateStatus or "unknown")
+    local channelRevision = if facts.channelRevision ~= nil and facts.channelRevision ~= ""
+        then noctalia.tr("tooltip.channel_revision", { revision = tostring(facts.channelRevision) })
+        else noctalia.tr("tooltip.channel_revision_unavailable", { revision = unknown })
+    return table.concat({
+        noctalia.tr("tooltip.headline", { channel = fact(data.channel), readiness = text }),
+        trReported(
+            "detail",
+            facts.detail or "waiting_eval",
+            { gate = gate, status = status, failed = fact(facts.gateFailed) }
+        ),
+        "",
+        noctalia.tr(
+            "tooltip.eval",
+            { project = fact(facts.project), jobset = fact(facts.jobset), eval = fact(facts.evalId) }
+        ),
+        noctalia.tr("tooltip.gate", { gate = gate, status = status, build = fact(facts.gateBuild) }),
+        noctalia.tr("tooltip.blockers", {
+            failed = fact(facts.gateFailed),
+            pending = fact(facts.gatePending),
+            total = fact(facts.gateTotal),
+        }),
+        "",
+        noctalia.tr("tooltip.progress", { percent = fact(facts.progressPercent) }),
+        noctalia.tr("tooltip.pending", { pending = fact(facts.pending), total = fact(facts.total) }),
+        noctalia.tr("tooltip.failed", { failed = fact(facts.failed) }),
+        "",
+        noctalia.tr("tooltip.eval_revision", { revision = fact(facts.evalRevision) }),
+        channelRevision,
+    }, "\n")
+end
+
+local function normalizeResult(data)
+    local text = displayText(data)
     local rawState = tostring(data.pollState or data.poll_state or data.state or "")
     local state = inferState(data)
     local stale = data.stale == true or tostring(data.state or "") == "stale"
     if stale then
         state = "stale"
+    end
+    local detail = errorText(data)
+    local summary = factsTooltip(data, text)
+    local tooltip = summary
+    if tooltip == nil then
+        tooltip = noctalia.tr("widget.unavailable")
+        if detail ~= "" then
+            tooltip = tooltip .. "\n" .. detail
+        end
+    end
+    local staleAge = math.max(0, tonumber(data.staleAgeSeconds or data.stale_age_seconds) or 0)
+    if stale then
+        tooltip = staleTooltip(tooltip, staleAge, detail)
     end
     local presentationState = tostring(
         data.presentationState
@@ -309,15 +405,15 @@ local function normalizeResult(data)
         channel = tostring(data.channel or selectedChannel() or ""),
         loading = false,
         stale = stale,
-        error = tostring(data.error or ""),
+        error = detail,
         -- A stale helper payload already carries a precise age in its tooltip.
         -- Do not label the failed refresh itself as the update time.
         updated_at = if stale then "" else noctalia.formatTime("%H:%M:%S"),
         poll_state = rawState,
         observed_at = tonumber(data.observedAt or data.observed_at) or 0,
-        stale_age_seconds = math.max(0, tonumber(data.staleAgeSeconds or data.stale_age_seconds) or 0),
+        stale_age_seconds = staleAge,
         last_good_state = if stale then presentationState else "",
-        last_good_tooltip = if stale then tostring(data.lastGoodTooltip or data.last_good_tooltip or tooltip) else "",
+        last_good_tooltip = if stale then tostring(summary or "") else "",
     }
 end
 

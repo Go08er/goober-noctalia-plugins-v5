@@ -14,10 +14,53 @@
     "nixos_unstable": "NixOS unstable",
     "nixos_unstable_small": "NixOS unstable small"
   },
+  "detail": {
+    "blocked_constituents": "blocked: {gate} gate has {failed} failed blocker constituents",
+    "blocked_status": "blocked: {gate} gate is {status}",
+    "blocked_status_failures": "blocked: {gate} gate is {status}; blocker failures present",
+    "close_draining": "close: channel gate passed; candidate eval queue still draining",
+    "gate_unresolved": "{gate} gate unresolved: {status}",
+    "imminent": "imminent: channel gate passed; waiting for channel publication",
+    "launched": "launched: latest visible eval is published; update now",
+    "waiting_eval": "waiting for eval completion",
+    "waiting_gate": "waiting for {gate} gate: {status}"
+  },
   "display_mode": {
     "always": "Always show readiness text",
     "icon_only": "Icon only",
     "on_hover": "Show readiness text on hover"
+  },
+  "errors": {
+    "candidate_unavailable": "Could not find the latest {project}:{jobset} evaluation.",
+    "channel_revision_failed": "Could not fetch a valid git revision from channels.nixos.org for {channel}.",
+    "constituents_failed": "Could not refresh blocker constituents for gate build {build}.",
+    "constituents_invalid": "Could not parse blocker constituents for gate build {build}.",
+    "eval_counts_invalid": "Found eval {eval}, but could not parse job counts.",
+    "eval_progress_failed": "Could not refresh Hydra evaluation #{eval} progress.",
+    "gate_failed": "Could not refresh the {gate} gate for eval #{eval}.",
+    "gate_invalid": "Could not parse the {gate} gate for eval #{eval}.",
+    "invalid_argument": "The Hydra helper was given an invalid option: {option}",
+    "missing_command": "Missing required command: {command}",
+    "no_cached_progress": "No cached progress is available for {channel}.",
+    "refresh_in_progress": "Another refresh is already in progress.",
+    "snapshot_incoherent": "No coherent Hydra progress snapshot was produced.",
+    "stable_channel_unresolved": "Could not resolve the current stable NixOS channel from channels.nixos.org.",
+    "unsupported_channel": "Unsupported channel: {channel}. Use nixos-unstable, nixos-unstable-small, nixos-stable, nixos-stable-small, nixos-YY.MM, nixos-YY.MM-small, or nixpkgs-unstable."
+  },
+  "gate_status": {
+    "aborted": "Aborted",
+    "canceled": "Canceled",
+    "dependency_failed": "Dependency failed",
+    "failed": "Failed",
+    "failed_with_output": "Failed with output",
+    "log_limit_exceeded": "Log size limit exceeded",
+    "not_used": "not used",
+    "output_limit_exceeded": "Output size limit exceeded",
+    "queued": "Queued",
+    "running": "Running",
+    "succeeded": "Succeeded",
+    "timed_out": "Timed out",
+    "unknown": "unknown"
   },
   "settings": {
     "channel": {
@@ -56,6 +99,22 @@
       "running": "Running glyph",
       "stalled": "Stalled glyph"
     }
+  },
+  "status": {
+    "launched": "Launched"
+  },
+  "tooltip": {
+    "blockers": "Gate blockers: {failed} failed, {pending} pending / {total}",
+    "channel_revision": "Channel revision: {revision} (known)",
+    "channel_revision_unavailable": "Channel revision: {revision} (unavailable)",
+    "eval": "Hydra eval: {project}:{jobset} #{eval}",
+    "eval_revision": "Eval revision: {revision}",
+    "failed": "Failed/aborted: {failed}",
+    "gate": "Gate ({gate}): {status}, build {build}",
+    "headline": "{channel}: {readiness}",
+    "pending": "Pending jobs: {pending} / {total}",
+    "progress": "Candidate progress: {percent}%",
+    "unknown": "unknown"
   },
   "widget": {
     "command_failed": "Hydra status command failed.",

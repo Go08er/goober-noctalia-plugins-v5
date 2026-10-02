@@ -11,9 +11,16 @@ It uses local HTTP fixtures and never contacts Hydra. The comparison baseline
 is the helper that preceded the cache refactor, vendored as
 `fixtures/hydra-channel-progress.baseline` (Git blob `6c6b255` from commit
 `9be750a`; see `fixtures/README.md`). The suite needs no Git history and runs
-from a shallow clone or a `git archive` export. Readiness,
-detail, gate and blocker facts are compared; the obsolete click-hint footer is
-excluded and separately forbidden in current output.
+from a shallow clone or a `git archive` export.
+
+The helper reports facts and stable keys, not wording. Parity tests compare
+readiness, detail, gate, blocker, progress and revision facts
+(`presentation_facts.py`); the baseline's English tooltip is parsed into the
+same facts, and its obsolete click-hint footer is ignored. A mock host also
+renders the current facts through `service.luau` with `translations/en.json`
+and must reproduce the baseline's tooltip wording, except for the US spelling
+"Canceled". A pseudo-locale check requires every displayed line to come from a
+translation, and every key the helper can report must exist in `en.json`.
 
 The suite asserts the request budget per scenario, that two concurrent cold
 callers share one fetch rather than duplicating it, and that the presentation
@@ -24,7 +31,7 @@ error chrome while live stalled percentages remain visible. A cold published
 short-circuit cannot show fresh gate figures without making the requests it is
 required to skip, so that scenario compares state rather than gate detail.
 CI installs the checksum-pinned Luau 0.738 runtime and requires these checks;
-local runs skip only the two presentation cases when Luau is unavailable.
+local runs skip the Luau mock-host cases when Luau is unavailable.
 
 Cache regressions reject malformed constituent arrays, preserve coherent stale
 snapshots, and cover final-gate retries, manual repair, and schema-2 invalidation

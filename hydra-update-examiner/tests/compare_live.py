@@ -79,10 +79,10 @@ def presentation(payload: dict[str, object]) -> dict[str, object]:
 
 
 def eval_identity(payload: dict[str, object]) -> str:
-    for line in str(payload.get("tooltip", "")).splitlines():
-        if line.startswith("Hydra eval: "):
-            return line
-    return ""
+    facts = presentation_projection(payload)
+    if facts["evalId"] is None:
+        return ""
+    return f"{facts['project']}:{facts['jobset']} #{facts['evalId']}"
 
 
 def main() -> int:
