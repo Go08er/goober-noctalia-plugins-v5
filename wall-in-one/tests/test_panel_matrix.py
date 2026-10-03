@@ -602,6 +602,17 @@ PANEL_CHECKS: dict[str, str] = {
         sent("playlist-use", "cozy-rain", nil)
         choose(rightClick(button("All displays")), "Next wallpaper")
         sent("next", nil, nil)
+        -- The "All displays" menu meant every display; a later switch to
+        -- independent mode does not narrow or refuse it.
+        local everywhere = rightClick(button("All displays"))
+        local state2 = table.clone(STATE)
+        state2.displayMode = "independent"
+        noctalia.state.set("wall_in_one_state", state2)
+        noctalia.state.set("wall_in_one_menu", MENU)
+        choose(everywhere, "Next wallpaper")
+        sent("next", nil, nil)
+        noctalia.state.set("wall_in_one_state", STATE)
+        noctalia.state.set("wall_in_one_menu", MENU)
         -- No advertised deep link: the app's own playlists page.
         choose(rightClick(button("Cozy rain")), "Open in Wall-in-One")
         sent("open-app", "playlists", nil)
@@ -631,6 +642,54 @@ PANEL_CHECKS: dict[str, str] = {
         sent("schedule-follow", nil, "eDP-2")
         choose(rightClick(button("eDP-2")), "Resume animation")
         sent("play", nil, "eDP-2")
+
+        -- Noctalia keeps an open menu's actions across status updates. A
+        -- one-display action whose display went away must do nothing (with
+        -- a notice), never fall back to every display.
+        local function restore()
+            noctalia.state.set("wall_in_one_state", STATE)
+            noctalia.state.set("wall_in_one_menu", MENU)
+        end
+        local function unplugEDP2()
+            local menu2 = table.clone(MENU)
+            menu2.displays = { MENU.displays[1] }
+            noctalia.state.set("wall_in_one_menu", menu2)
+        end
+        local function goMirrored()
+            local state2 = table.clone(STATE)
+            state2.displayMode = "mirrored"
+            noctalia.state.set("wall_in_one_state", state2)
+            noctalia.state.set("wall_in_one_menu", MENU)
+        end
+        local function stale(openMenu, label, change)
+            restore()
+            local request = openMenu()
+            change()
+            local before = #commands
+            choose(request, label)
+            assert(#commands == before, label .. " was sent after its display stopped being separate")
+            assert(hasText("eDP-2 is no longer controlled on its own, so nothing was sent."), "no notice")
+            click(button("Dismiss"))
+            assert(not anyTextContains("nothing was sent"), "the notice did not dismiss")
+        end
+        local function playlistMenu() return rightClick(button("Frog night")) end
+        local function displayMenu() return rightClick(button("eDP-2")) end
+        stale(playlistMenu, "Play on eDP-2 only", unplugEDP2)
+        stale(displayMenu, "Next wallpaper", unplugEDP2)
+        stale(playlistMenu, "Play on eDP-2 only", goMirrored)
+        stale(displayMenu, "Next wallpaper", goMirrored)
+        -- Control: the same menus with eDP-2 still separate do reach it.
+        restore()
+        choose(playlistMenu(), "Play on eDP-2 only")
+        sent("playlist-use", "frog-night", "eDP-2")
+        choose(displayMenu(), "Next wallpaper")
+        sent("next", nil, "eDP-2")
+        -- A menu opened for every display stays global after an unplug.
+        local everywhere = playlistMenu()
+        unplugEDP2()
+        choose(everywhere, "Play on all displays")
+        sent("playlist-use", "frog-night", nil)
+        restore()
     """,
     "your-pick": r"""
         assert(hasText("Cozy rain · your pick"))

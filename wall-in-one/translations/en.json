@@ -71,6 +71,10 @@
       "random": "Random wallpaper",
       "stop": "Stop animation (keep still)"
     },
+    "notice": {
+      "dismiss": "Dismiss",
+      "stale_display": "{display} is no longer controlled on its own, so nothing was sent."
+    },
     "open_app": "Open Wall-in-One",
     "playlists": {
       "empty": "Create a playlist in the app first.",

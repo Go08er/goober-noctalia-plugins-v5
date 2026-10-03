@@ -33,6 +33,9 @@ local scope = "all"
 local moreOpen = false
 -- Right-click menus, defined with the actions they run (API 28).
 local openDisplayMenu, openPlaylistMenu
+-- A one-line notice, such as a menu action that was refused because its
+-- display went away while the menu was open.
+local notice = nil
 
 local function field(name)
     return if type(state) == "table" then state[name] else nil
@@ -585,6 +588,18 @@ local function banners()
         -- The status card is this condition's one banner.
         return result
     end
+    if notice ~= nil then
+        table.insert(result, banner({
+            key = "notice",
+            glyph = "alert-triangle",
+            message = notice,
+            action = noctalia.tr("panel.notice.dismiss"),
+            run = function()
+                notice = nil
+                render()
+            end,
+        }))
+    end
     local problem = runtimeProblem()
     if problem ~= "" then
         table.insert(result, banner({
@@ -895,34 +910,71 @@ openDisplayMenu = function(display, label)
     end
     table.insert(items, { kind = "separator" })
     table.insert(items, menuItem("open", noctalia.tr("panel.menu.open")))
-    panel.openContextMenu({ items = items, onActivate = "onContextMenu", context = "display|" .. connector })
+    -- The context records the menu's intent: a connector for one display,
+    -- empty for every display (mirrored). Noctalia keeps an open menu's
+    -- actions across status updates, so intent cannot be re-derived later.
+    local target = if perDisplay() then connector else ""
+    panel.openContextMenu({ items = items, onActivate = "onContextMenu", context = "display|" .. target })
+end
+
+-- The connector a one-display action may still use: it must be connected
+-- and still run on its own. nil means the action is obsolete.
+local function currentTarget(connector)
+    if connector == "" or not perDisplay() then
+        return nil
+    end
+    for _, display in ipairs(displays()) do
+        if display.connector == connector then
+            return connector
+        end
+    end
+    return nil
+end
+
+-- An open menu outlived its display (unplugged, or the mode became
+-- mirrored). Never widen the action to every display: refuse and say so.
+local function refuseObsolete(connector)
+    notice = noctalia.tr("panel.notice.stale_display", { display = connector })
+    render()
 end
 
 -- One handler for both menus: context is "playlist|<id>" or
--- "display|<connector>".
+-- "display|<connector>", with an empty connector for every display. A
+-- playlist action carries its own: "play|" for every display, "play|eDP-2"
+-- for one. Only the empty form is ever sent to every display.
 function onContextMenu(actionId, context)
     local kind, value = string.match(tostring(context or ""), "^(%a+)|(.*)$")
     local action = tostring(actionId or "")
     if kind == "playlist" then
         local verb, connector = string.match(action, "^(%a+)|(.*)$")
         if verb == "play" then
-            -- Only a display that is still connected and separately run.
-            local target = nil
-            for _, display in ipairs(displays()) do
-                if perDisplay() and display.connector == connector and connector ~= "" then
-                    target = connector
+            if connector == "" then
+                send("playlist-use", value, nil)
+            else
+                local target = currentTarget(connector)
+                if target == nil then
+                    refuseObsolete(connector)
+                    return
                 end
+                send("playlist-use", value, target)
             end
-            send("playlist-use", value, target)
         elseif verb == "open" then
             openApp("playlist:" .. value, "playlists")
         end
     elseif kind == "display" then
-        local target = if perDisplay() and value ~= "" then value else nil
         if action == "open" then
             openApp("displays:" .. value, "displays")
         elseif action == "play" or action == "pause" or action == "next" or action == "previous"
             or action == "random" or action == "schedule-follow" then
+            if value == "" then
+                send(action, nil, nil)
+                return
+            end
+            local target = currentTarget(value)
+            if target == nil then
+                refuseObsolete(value)
+                return
+            end
             send(action, nil, target)
         end
     end
@@ -1062,6 +1114,7 @@ function onClose()
 end
 
 function onOpen(_context)
+    notice = nil
     state = noctalia.state.get(STATE_KEY)
     menu = noctalia.state.get(MENU_KEY)
     -- Opening only refreshes; the service starts and keeps up the runtime.
