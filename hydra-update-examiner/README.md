@@ -98,10 +98,18 @@ Refresh the Git source with the Settings source refresh control or:
 noctalia msg plugins update goober-v5
 ```
 
-To remove it:
+To stop using HUE, disable just this plugin:
 
 ```bash
 noctalia msg plugins disable goober/hydra-update-examiner
+```
+
+Keep the `goober-v5` source if you use the Wall-in-One companion or any other
+plugin from it. Removing the source removes its managed checkout and makes
+all of its plugins unavailable, not just HUE. Only if you no longer use any of
+them, disable the remaining plugins first, then optionally remove the source:
+
+```bash
 noctalia msg plugins source remove goober-v5
 ```
 

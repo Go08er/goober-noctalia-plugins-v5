@@ -63,6 +63,10 @@ masked, or still-starting unit is reported; it does not trigger a competing
 detached process. An explicit executable override deliberately uses its sibling
 runtime directly, even if a unit is installed; it does not start a potentially
 different installed package. That detached runtime is not supervised by systemd.
+Disabling the companion does not stop that runtime. Before an update, disable
+its automatic launcher and shut it down with `wall-in-one ctl quit`; follow
+the app's [restart checks](https://github.com/Go08er/wall-in-one/blob/main/docs/updating.md)
+using the configured executable and the same XDG environment.
 The older Python
 `wall-in-one --service` compatibility process cannot provide the atomic
 inventory and is no longer launched by this plugin. The window is only
