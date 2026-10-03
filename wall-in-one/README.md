@@ -19,10 +19,11 @@ Nothing here downloads, decodes, or renders anything.
 Plugin id `goober/wall-in-one`, with three entries:
 
 - `control` — the singleton service. It is the only thing that talks to the
-  app, preferring the packaged `wall-in-one.service` systemd user unit and
-  preparing and validating a direct runtime when the unit is absent, running
-  `wall-in-one ctl <verb>`, and republishing each atomic runtime snapshot on a
-  shared state channel that every other entry reads.
+  app. It starts and keeps up the packaged `wall-in-one.service` systemd user
+  unit, or, only with an executable override or without `systemctl`, prepares
+  and validates a direct runtime. It runs `wall-in-one ctl <verb>` and
+  republishes each atomic runtime snapshot on a shared state channel that every
+  other entry reads.
 - `wall-in-one` — the bar widget. It shows the wallpaper's name; clicks open
   the panel.
 - `controls` — the controls panel: one card per display, playback for all

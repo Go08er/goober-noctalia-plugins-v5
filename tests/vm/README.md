@@ -21,7 +21,7 @@ inside the guest. Once every file is committed, `.#...` is equivalent.
 | --- | --- |
 | `vm-test` | Hydra rendering, actions, hot reload, settings, and native searchable glyph picker |
 | `vm-test-theme` | Live built-in scheme and dark/light transitions in both widgets and their already-open panels |
-| `vm-preview-companion` | Screenshots of the real Wall-in-One panel in ten fixture states, dark and light, against a fake app |
+| `vm-preview-companion` | Screenshots of the real Wall-in-One panel in 13 fixture states, dark and light, against a fake app and a fake `systemctl` |
 
 Each suite also exposes an interactive driver by adding `-driver` to its
 package name. For example:
@@ -49,11 +49,13 @@ validation; two independent widget presentations; native action defaults;
 service, widget, and panel IPC; hover rendering; all three hot-reload paths;
 correctly scoped polling and appearance settings; the response helper;
 screenshots; keyboard opening of Noctalia's native searchable glyph menu;
-and rendered matching/no-match search results. Noctalia 5.1 hosts the picker
-inside Settings, so the test does not depend on the former popup-size log.
+and rendered matching/no-match search results. Noctalia 5.1 and the pinned 5.2
+both host the picker inside Settings, so the test does not depend on the
+former popup-size log.
 
-In this headless fixture, the pinned 5.1 host's initial unfiltered glyph grid
-appears blank; typing a search renders matching icons. The initial screenshot
+In this headless fixture, the initial unfiltered glyph grid appears blank,
+first observed on 5.1 and still so on the pinned 5.2.0; typing a search renders
+matching icons. The initial screenshot
 is retained for review. Passing search checks does not certify unfiltered
 browsing or resolve that host rendering issue; check it on a real desktop
 before recommending a shell upgrade.

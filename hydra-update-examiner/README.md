@@ -244,7 +244,7 @@ the public NixOS/Nixpkgs channels mapped by the backend.
 
 ## Requirements
 
-The pinned test source is stable Noctalia tag `v5.1.0`.
+The pinned test source is stable Noctalia tag `v5.2.0`.
 The manifest still targets plugin API level 15: API 14 provides
 overridable widget gesture defaults, and API 15 provides the scoped
 plugin-settings action used by the attached panel. Updating the test host does
