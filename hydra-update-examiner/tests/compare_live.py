@@ -16,21 +16,15 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from presentation_facts import presentation_diff, presentation_projection
+
 
 PLUGIN = Path(__file__).resolve().parents[1]
 REPOSITORY = PLUGIN.parent
 HELPER = PLUGIN / "scripts" / "hydra-channel-progress"
-BASELINE = "8fc866d:hydra-update-examiner/scripts/hydra-channel-progress"
-PRESENTATION_FIELDS = (
-    "state",
-    "text",
-    "icon",
-    "tooltip",
-    "iconColor",
-    "textColor",
-    "url",
-    "channel",
-)
+# The pre-refactor helper (Git blob 6c6b255 from 8fc866d/9be750a), vendored so
+# this tool does not need Git history. See fixtures/README.md.
+BASELINE = Path(__file__).resolve().parent / "fixtures" / "hydra-channel-progress.baseline"
 
 
 CURL_WRAPPER = r"""#!/usr/bin/env bash
@@ -79,16 +73,16 @@ def request_totals(log: Path) -> tuple[int, int]:
 
 
 def presentation(payload: dict[str, object]) -> dict[str, object]:
-    projected = {key: payload.get(key) for key in PRESENTATION_FIELDS}
-    projected["state"] = payload.get("presentationState", payload.get("state"))
-    return projected
+    # The same fact projection as the deterministic suite, so wording that
+    # carries no status (the removed click hint) is not reported as a change.
+    return presentation_projection(payload)
 
 
 def eval_identity(payload: dict[str, object]) -> str:
-    for line in str(payload.get("tooltip", "")).splitlines():
-        if line.startswith("Hydra eval: "):
-            return line
-    return ""
+    facts = presentation_projection(payload)
+    if facts["evalId"] is None:
+        return ""
+    return f"{facts['project']}:{facts['jobset']} #{facts['evalId']}"
 
 
 def main() -> int:
@@ -113,14 +107,7 @@ def main() -> int:
         wrapper.write_text(CURL_WRAPPER, encoding="utf-8")
         wrapper.chmod(0o755)
         baseline = root / "hydra-channel-progress.old"
-        baseline.write_bytes(
-            subprocess.run(
-                ["git", "show", BASELINE],
-                cwd=REPOSITORY,
-                check=True,
-                stdout=subprocess.PIPE,
-            ).stdout
-        )
+        baseline.write_bytes(BASELINE.read_bytes())
         baseline.chmod(0o755)
 
         environment = os.environ.copy()
@@ -154,13 +141,7 @@ def main() -> int:
         old_identity = eval_identity(old)
         new_identity = eval_identity(new)
         comparable = old_identity != "" and old_identity == new_identity
-        old_view = presentation(old)
-        new_view = presentation(new)
-        differences = {
-            key: {"old": old_view.get(key), "new": new_view.get(key)}
-            for key in PRESENTATION_FIELDS
-            if old_view.get(key) != new_view.get(key)
-        }
+        differences = presentation_diff(old, new)
         report = {
             "channel": args.channel,
             "sameEval": comparable,

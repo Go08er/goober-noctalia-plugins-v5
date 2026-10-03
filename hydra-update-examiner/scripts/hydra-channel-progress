@@ -7,6 +7,9 @@ export LC_ALL
 readonly CACHE_SCHEMA=3
 readonly MAX_CACHE_BYTES=65536
 readonly MAX_RESPONSE_BYTES=16777216
+# Hydra's eval tabs show job counts far below a billion. Nine digits keep the
+# sum of all seven tabs exact in Bash and in jq.
+readonly MAX_COUNT_DIGITS=9
 # These lifetimes reflect the endpoints' actual volatility: channel revisions
 # roll only around publication, candidate ids change less often than evaluation
 # counts, and gate/constituent data sits between those two rates.
@@ -20,7 +23,16 @@ readonly HOT_GATE_TTL_SECONDS=300
 readonly CONSTITUENTS_TTL_SECONDS=21600
 readonly HOT_CONSTITUENTS_TTL_SECONDS=900
 readonly TERMINAL_CONSTITUENTS_MAX_ATTEMPTS=3
+# Hydra can restart a finished build under the same id, so a finished gate gets
+# a few recheck attempts at doubling intervals (2, 4 and 8 hours apart) rather
+# than being trusted forever. Failed attempts count too. A user refresh always
+# rechecks it.
+readonly TERMINAL_GATE_REVALIDATION_SECONDS=7200
+readonly TERMINAL_GATE_MAX_REVALIDATIONS=3
 readonly PROVISIONAL_DISCOVERY_TTL_SECONDS=86400
+# The helper's own time limit, below the service's 55-second GNU timeout. Each
+# request is capped by what is left of it.
+readonly DEFAULT_DEADLINE_SECONDS=50
 
 base_url="https://hydra.nixos.org"
 configured_channel="nixos-unstable"
@@ -41,7 +53,6 @@ gate_label="tested"
 channel_rev_url=""
 channel_rev=""
 channel_short_rev=""
-channel_revision_status="unknown"
 evals_url=""
 eval_id=""
 eval_url=""
@@ -55,9 +66,16 @@ cache_enabled=0
 entry_json='{}'
 original_entry_json='{}'
 refresh_error=""
+refresh_error_params=()
 cache_tmp=""
 force_refresh=0
+deadline_seconds="$DEFAULT_DEADLINE_SECONDS"
+started_cs=0
+deadline_cs=0
+helper_parent="$PPID"
 gate_changed=0
+gate_reopened=0
+progress_refreshed=0
 declare -A entry_fields=()
 entry_fields_source=""
 
@@ -77,6 +95,7 @@ Options:
   --launched-icon NAME       Icon name for published/latest state.
   --close-threshold 1..100   Percent where the close state begins.
   --force-refresh            Bypass live-data TTLs for a user refresh.
+  --deadline-seconds 1..50   Stop all work after this many seconds. Default: 50.
   -h, --help                 Show this help.
 
 Supported channels:
@@ -85,21 +104,49 @@ Supported channels:
 EOF
 }
 
+# Output contract: one JSON object without user-visible wording. The service
+# translates `error` as errors.<key> (placeholders from the string values in
+# `errorParams`), `facts.detail` as detail.<key> and `facts.gateStatus` as
+# gate_status.<key>, and builds the tooltip from `facts`. `text` is a compact
+# protocol label: a readiness percentage, `Launched` (translated by the
+# service) or `ERR`.
+# shellcheck disable=SC2016 # $ARGS is a jq variable.
+readonly JQ_ERROR_PARAMS='def error_params:
+  [range(0; $ARGS.positional | length; 2) as $i
+    | {($ARGS.positional[$i]): ($ARGS.positional[$i + 1] // "")}] | add // {};'
+
 emit_without_jq() {
-  printf '{"state":"error","text":"ERR","icon":"server-off","tooltip":"Missing required command: jq","iconColor":"error","textColor":"error","url":"","channel":"%s"}\n' "${channel//\"/}"
+  printf '%s\n' '{"state":"error","presentationState":"error","pollState":"error","text":"ERR","icon":"server-off","iconColor":"error","textColor":"error","url":"","channel":"","stale":false,"staleAgeSeconds":0,"observedAt":0,"error":"missing_command","errorParams":{"command":"jq"}}'
   exit 0
 }
 
+# Print an error result and exit. $1 is a stable error key; the remaining
+# arguments are NAME VALUE pairs for its placeholders.
 fail_json() {
-  local tooltip
-  printf -v tooltip '%b' "$1"
-  emit "ERR" "$stalled_icon" "$tooltip" "$stalled_color" "$stalled_color"
+  jq -cn \
+    --arg error "$1" \
+    --arg icon "$stalled_icon" \
+    --arg color "$stalled_color" \
+    --arg channel "$channel" \
+    "$JQ_ERROR_PARAMS"'
+    {
+      state: "error", presentationState: "error", pollState: "error",
+      text: "ERR", icon: $icon, iconColor: $color, textColor: $color,
+      url: "", channel: $channel, stale: false, staleAgeSeconds: 0,
+      observedAt: 0, error: $error, errorParams: error_params
+    }' --args "${@:2}"
   exit 0
+}
+
+# Record why a refresh stage failed: a stable error key, then NAME VALUE pairs.
+set_refresh_error() {
+  refresh_error="$1"
+  refresh_error_params=("${@:2}")
 }
 
 require_arg() {
   if [[ -z "${2:-}" || "$2" == --* ]]; then
-    fail_json "Missing value for $1"
+    fail_json invalid_argument option "$1"
   fi
 }
 
@@ -118,87 +165,44 @@ safe_icon() {
   fi
 }
 
-emit() {
-  local text="$1"
-  local icon="$2"
-  local tooltip="$3"
-  local icon_color="${4:-none}"
-  local text_color="${5:-none}"
-  local url="${6:-$evals_url}"
-  local emitted_channel="${7:-$channel}"
-  local state="running"
-
-  if [[ "$text" == "ERR" || "$text" == "HYD" ]]; then
-    state="error"
-  elif [[ "$text" == "Launched" ]]; then
-    state="launched"
-  elif [[ "$icon_color" == "$stalled_color" ]]; then
-    state="stalled"
-  elif [[ "$icon_color" == "$close_color" ]]; then
-    state="close"
+# Set the variable named $1 to monotonic centiseconds from /proc/uptime, read
+# without starting a process. Fall back to Bash's SECONDS if it is unreadable.
+uptime_centiseconds() {
+  local uptime_line
+  if { IFS=' ' read -r uptime_line _ < /proc/uptime; } 2>/dev/null \
+    && [[ "$uptime_line" =~ ^([0-9]{1,12})\.([0-9]{2})$ ]]; then
+    printf -v "$1" '%s' "$((10#${BASH_REMATCH[1]} * 100 + 10#${BASH_REMATCH[2]}))"
+  else
+    printf -v "$1" '%s' "$((SECONDS * 100))"
   fi
-
-  jq -cn \
-    --arg state "$state" \
-    --arg text "$text" \
-    --arg icon "$icon" \
-    --arg tooltip "$tooltip" \
-    --arg iconColor "$icon_color" \
-    --arg textColor "$text_color" \
-    --arg url "$url" \
-    --arg channel "$emitted_channel" \
-    '{state: $state, text: $text, icon: $icon, tooltip: $tooltip, iconColor: $iconColor, textColor: $textColor, url: $url, channel: $channel}'
 }
 
-emit_payload() {
-  local raw_state="$1"
-  local presentation_state="$2"
-  local text="$3"
-  local icon="$4"
-  local tooltip="$5"
-  local icon_color="$6"
-  local text_color="$7"
-  local url="$8"
-  local emitted_channel="$9"
-  local stale="${10:-false}"
-  local stale_age="${11:-0}"
-  local observed_at="${12:-0}"
-  local error="${13:-}"
-  local last_good_tooltip="${14:-$tooltip}"
+# True when the process that started the helper has exited. Nobody will read
+# the result, so the helper must not make more requests or keep the lock.
+orphaned() {
+  local stat_line stat_rest
+  { IFS= read -r stat_line < "/proc/$$/stat"; } 2>/dev/null || return 1
+  stat_rest="${stat_line##*) }"
+  stat_rest="${stat_rest#* }"
+  [[ "${stat_rest%% *}" != "$helper_parent" ]]
+}
 
-  jq -cn \
-    --arg state "$raw_state" \
-    --arg presentationState "$presentation_state" \
-    --arg pollState "$raw_state" \
-    --arg text "$text" \
-    --arg icon "$icon" \
-    --arg tooltip "$tooltip" \
-    --arg iconColor "$icon_color" \
-    --arg textColor "$text_color" \
-    --arg url "$url" \
-    --arg channel "$emitted_channel" \
-    --argjson stale "$stale" \
-    --argjson staleAgeSeconds "$stale_age" \
-    --argjson observedAt "$observed_at" \
-    --arg error "$error" \
-    --arg lastGoodTooltip "$last_good_tooltip" \
-    '{
-      state: $state,
-      presentationState: $presentationState,
-      pollState: $pollState,
-      text: $text,
-      icon: $icon,
-      tooltip: $tooltip,
-      iconColor: $iconColor,
-      textColor: $textColor,
-      url: $url,
-      channel: $channel,
-      stale: $stale,
-      staleAgeSeconds: $staleAgeSeconds,
-      observedAt: $observedAt,
-      error: $error,
-      lastGoodTooltip: $lastGoodTooltip
-    }'
+stop_if_orphaned() {
+  orphaned || return 0
+  printf 'hydra-channel-progress: parent process exited; stopping\n' >&2
+  exit 1
+}
+
+# Set the variable named $1 to the time limit for one request, in seconds with
+# two decimals: $2 seconds, capped by what is left of the helper's deadline.
+# Fail when less than half a second is left or the parent has gone away.
+request_time_limit() {
+  local limit_now_cs limit_cs=$(( $2 * 100 ))
+  orphaned && return 1
+  uptime_centiseconds limit_now_cs
+  (( deadline_cs - limit_now_cs < limit_cs )) && limit_cs=$(( deadline_cs - limit_now_cs ))
+  (( limit_cs >= 50 )) || return 1
+  printf -v "$1" '%d.%02d' "$(( limit_cs / 100 ))" "$(( limit_cs % 100 ))"
 }
 
 epoch_now() {
@@ -211,6 +215,9 @@ epoch_now() {
   fi
 }
 
+# A timestamp in the future means the clock was set back after it was written.
+# For a cached observation that makes it due: one fetch re-anchors it at the
+# corrected time. Retry attempts use retry_schedule instead.
 age_is_due() {
   local timestamp="${1:-0}"
   local ttl="$2"
@@ -218,23 +225,47 @@ age_is_due() {
   (( timestamp <= 0 || now < timestamp || now - timestamp >= ttl ))
 }
 
+# Set the variable named $1 to due, wait or reanchor for an automatic retry
+# attempt. $2 is the latest attempt time (0 if none), $3 the time of the last
+# observation and $4 the spacing. Spacing runs from the latest attempt, or from
+# the observation before any attempt. An attempt dated in the future (the clock
+# was set back after it) is re-anchored on now, not repeated. An observation
+# dated in the future makes one attempt due, which records the corrected time.
+retry_schedule() {
+  local attempted="$2" observed="$3" spacing="$4"
+  if (( attempted > now )); then
+    printf -v "$1" 'reanchor'
+  elif (( attempted > 0 )); then
+    if (( now - attempted >= spacing )); then printf -v "$1" 'due'; else printf -v "$1" 'wait'; fi
+  elif age_is_due "$observed" "$spacing"; then
+    printf -v "$1" 'due'
+  else
+    printf -v "$1" 'wait'
+  fi
+}
+
 # No conditional-request validators are sent.  The candidate list, eval HTML,
 # gate JSON, and constituent JSON were probed and none return ETag or
 # Last-Modified, so there is nothing to echo back with If-None-Match and no 304
 # path to adopt.  Request volume is controlled by the cache TTLs instead.
+#
+# Requests stay in the helper's process group (timeout --foreground does not
+# create its own), so a deadline that signals the group also ends any request
+# in flight. They do not inherit the lock descriptor, so an unexpected
+# survivor still cannot hold the cache lock.
 fetch_url() {
   local timeout_seconds="$1"
   local accept="$2"
   local url="$3"
-  local body
+  local body limit
   local -a args=(-fsSL --proto '=https' --proto-redir '=https'
     --connect-timeout 5 --max-filesize "$MAX_RESPONSE_BYTES")
 
   if [[ -n "$accept" ]]; then
     args+=(-H "Accept: $accept")
   fi
-  if ! body="$(timeout "${timeout_seconds}s" curl "${args[@]}" "$url" 2>/dev/null)"; then
-    refresh_error="Request failed: $url"
+  request_time_limit limit "$timeout_seconds" || return 1
+  if ! body="$(timeout --foreground -k 1 "${limit}s" curl "${args[@]}" "$url" 2>/dev/null 9>&-)"; then
     return 1
   fi
   printf '%s' "$body"
@@ -247,14 +278,15 @@ fetch_optional_url() {
   local timeout_seconds="$1"
   local accept="$2"
   local url="$3"
-  local response status body
+  local response status body limit
   local -a args=(-sSL -w $'\n%{http_code}' --proto '=https' --proto-redir '=https'
     --connect-timeout 5 --max-filesize "$MAX_RESPONSE_BYTES")
 
   if [[ -n "$accept" ]]; then
     args+=(-H "Accept: $accept")
   fi
-  if ! response="$(timeout "${timeout_seconds}s" curl "${args[@]}" "$url" 2>/dev/null)"; then
+  request_time_limit limit "$timeout_seconds" || return 2
+  if ! response="$(timeout --foreground -k 1 "${limit}s" curl "${args[@]}" "$url" 2>/dev/null 9>&-)"; then
     return 2
   fi
   status="${response##*$'\n'}"
@@ -384,33 +416,76 @@ cache_has_progress() {
   ' >/dev/null 2>&1 <<< "$entry_json"
 }
 
+# Load the cache snapshot under the lock. Every successful acquisition reads
+# (or rereads) it after locking, so a snapshot taken before another caller
+# published cannot overwrite that caller's result. Return 1 when the lock stays
+# busy; entry_json then holds an unlocked read for read-only fallback output.
 acquire_single_flight() {
+  local wait_limit
   (( cache_enabled == 1 )) || return 0
   if ! { exec 9>"$lock_file"; } 2>/dev/null; then
+    # Without a lock there are no writes; a readable cache is still served.
+    read_cache || true
     cache_enabled=0
     return 0
   fi
   if flock -n 9; then
+    read_cache || true
     return 0
   fi
+  read_cache || true
   if cache_has_progress; then
     return 1
   fi
-  # Preserve enough of the service's 55-second outer deadline for a cold fetch.
-  if flock -w 20 9; then
+  # Preserve enough of the helper's deadline for a cold fetch.
+  if request_time_limit wait_limit 20 && flock -w "$wait_limit" 9; then
     read_cache || true
     return 0
   fi
   return 1
 }
 
-get_count() {
-  local label="$1"
-  local source="$2"
-  printf '%s\n' "$source" |
-    grep -Eo "$label \\([0-9]+\\)" |
-    head -n1 |
-    tr -cd '0-9'
+# Set the variable named $1 to the job count of the eval tab labeled $2 in $3.
+# A tab is its label, optional whitespace (including &nbsp; and other common
+# whitespace entities) and a parenthesized token, as in "Queued Jobs (10)". A
+# label continued by another word, as in "Queued Jobs Extra", is a different
+# tab. A tab whose label never occurs is absent and counts 0. Otherwise every
+# occurrence needs a token that is a decimal of at most MAX_COUNT_DIGITS digits,
+# read in base 10 so a leading zero never means octal, and repeated tabs must
+# agree. Anything else, such as -1, NaN, 1e3, 8.5 or a label without a count,
+# fails.
+parse_count() {
+  local label="$2" text="$3" before after token value found=""
+  while [[ "$text" == *"$label"* ]]; do
+    before="${text%%"$label"*}"
+    after="${text#*"$label"}"
+    text="$after"
+    [[ "$before" == *[[:alnum:]] ]] && continue
+    while :; do
+      after="${after#"${after%%[![:space:]]*}"}"
+      case "$after" in
+        $'\xc2\xa0'*) after="${after:2}" ;;
+        '&#32;'*) after="${after:5}" ;;
+        '&nbsp;'*|'&ensp;'*|'&emsp;'*|'&#160;'*|'&#xa0;'*|'&#xA0;'*|'&#x20;'*) after="${after:6}" ;;
+        '&thinsp;'*) after="${after:8}" ;;
+        *) break ;;
+      esac
+    done
+    case "$after" in
+      '('*) after="${after:1}" ;;
+      [[:alnum:]]*) continue ;;
+      *) return 1 ;;
+    esac
+    [[ "$after" == *")"* ]] || return 1
+    token="${after%%)*}"
+    if ! [[ "$token" =~ ^[0-9]+$ ]] || (( ${#token} > MAX_COUNT_DIGITS )); then
+      return 1
+    fi
+    value=$((10#$token))
+    [[ -z "$found" || "$found" == "$value" ]] || return 1
+    found="$value"
+  done
+  printf -v "$1" '%s' "${found:-0}"
 }
 
 build_status_label() {
@@ -432,7 +507,7 @@ build_status_label() {
     1) printf 'Failed' ;;
     2) printf 'Dependency failed' ;;
     3) printf 'Aborted' ;;
-    4) printf 'Cancelled' ;;
+    4) printf 'Canceled' ;;
     6) printf 'Failed with output' ;;
     7) printf 'Timed out' ;;
     9) printf 'Aborted' ;;
@@ -442,9 +517,32 @@ build_status_label() {
   esac
 }
 
+# Set the variable named $1 to the stable key for the internal gate status label
+# $2. The service shows it as gate_status.<key>. Caches written by HUE 0.4.1 and
+# earlier may still hold the label "Cancelled".
+gate_status_key() {
+  local key
+  case "$2" in
+    Running) key=running ;;
+    Queued) key=queued ;;
+    Succeeded) key=succeeded ;;
+    Failed) key=failed ;;
+    Dependency\ failed) key=dependency_failed ;;
+    Aborted) key=aborted ;;
+    Canceled|Cancelled) key=canceled ;;
+    Failed\ with\ output) key=failed_with_output ;;
+    Timed\ out) key=timed_out ;;
+    Log\ size\ limit\ exceeded) key=log_limit_exceeded ;;
+    Output\ size\ limit\ exceeded) key=output_limit_exceeded ;;
+    '') key=not_used ;;
+    *) key=unknown ;;
+  esac
+  printf -v "$1" '%s' "$key"
+}
+
 status_is_blocked() {
   case "$1" in
-    Failed|Dependency\ failed|Aborted|Cancelled|Failed\ with\ output|Timed\ out|Log\ size\ limit\ exceeded|Output\ size\ limit\ exceeded)
+    Failed|Dependency\ failed|Aborted|Canceled|Cancelled|Failed\ with\ output|Timed\ out|Log\ size\ limit\ exceeded|Output\ size\ limit\ exceeded)
       return 0
       ;;
     *)
@@ -580,7 +678,7 @@ resolve_channel() {
       evals_url="$(entry_string '.discovery.evalsUrl')"
       return 0
     fi
-    fail_json "Could not resolve the current stable NixOS channel from channels.nixos.org."
+    fail_json stable_channel_unresolved
   fi
   if [[ -n "$expected_channel" && "$channel" != "$expected_channel" ]]; then
     discovery_provisional=true
@@ -614,7 +712,7 @@ resolve_channel() {
       gate_label="unstable"
       ;;
     *)
-      fail_json "Unsupported channel: $channel\nUse nixos-unstable, nixos-unstable-small, nixos-stable, nixos-stable-small, nixos-YY.MM, nixos-YY.MM-small, or nixpkgs-unstable."
+      fail_json unsupported_channel channel "$channel"
       ;;
   esac
   evals_url="$base_url/jobset/$project/$jobset/evals"
@@ -669,7 +767,9 @@ entry_number() {
   local fallback="${2:-0}"
   local value
   value="${entry_fields[$query]-}"
-  if [[ "$value" =~ ^[0-9]+$ ]]; then
+  # Canonical decimals only: no leading zero (octal) and at most 16 digits, so
+  # sums and percentages of cached values cannot overflow Bash arithmetic.
+  if [[ "$value" =~ ^(0|[1-9][0-9]{0,15})$ ]]; then
     printf '%s' "$value"
   else
     printf '%s' "$fallback"
@@ -752,11 +852,11 @@ refresh_channel_revision() {
   fi
 
   if ! revision="$(fetch_url 8 "" "$channel_rev_url")"; then
-    refresh_error="Could not fetch a valid git revision from channels.nixos.org for $channel."
+    set_refresh_error channel_revision_failed channel "$channel"
     return 1
   fi
   if ! [[ "$revision" =~ ^[0-9a-f]{40}$ ]]; then
-    refresh_error="Could not fetch a valid git revision from channels.nixos.org for $channel."
+    set_refresh_error channel_revision_failed channel "$channel"
     return 1
   fi
   entry_json="$(jq -c --arg revision "$revision" --argjson checkedAt "$now" '
@@ -784,17 +884,15 @@ refresh_candidate_identity() {
   # not a substitute: it redirects to the latest *completed* evaluation and
   # can lag the active candidate that this widget has always tracked.
   if ! identity_html="$(fetch_url 20 "text/html" "$evals_url")"; then
-    refresh_error="Could not find the latest $project:$jobset evaluation."
+    set_refresh_error candidate_unavailable project "$project" jobset "$jobset"
     return 1
   fi
-  new_id="$(
-    printf '%s\n' "$identity_html" |
-      grep -Eo '/eval/[0-9]+' |
-      head -n1 |
-      tr -cd '0-9'
-  )"
-  if ! [[ "$new_id" =~ ^[0-9]+$ ]]; then
-    refresh_error="Could not find the latest $project:$jobset evaluation."
+  new_id=""
+  if [[ "$identity_html" =~ /eval/([0-9]+) ]]; then
+    new_id="${BASH_REMATCH[1]}"
+  fi
+  if ! [[ "$new_id" =~ ^[1-9][0-9]{0,15}$ ]]; then
+    set_refresh_error candidate_unavailable project "$project" jobset "$jobset"
     return 1
   fi
   revision=""
@@ -820,7 +918,7 @@ refresh_candidate_identity() {
 
 refresh_eval_progress() {
   load_entry_fields
-  local id checked published terminal html summary revision
+  local id checked published terminal html summary revision updated
   local q ss sf ns nf ab nj parsed_total
   id="$(entry_number '.candidate.id')"
   checked="$(entry_number '.progress.checkedAt')"
@@ -835,32 +933,35 @@ refresh_eval_progress() {
 
   eval_url="$base_url/eval/$id"
   if ! html="$(fetch_url 20 "" "$eval_url")"; then
-    refresh_error="Could not refresh Hydra evaluation #$id progress."
+    set_refresh_error eval_progress_failed eval "$id"
     return 1
   fi
   summary="$(
     printf '%s\n' "$html" |
       sed -n '/<ul class="nav nav-tabs"/,/<div class="tab-content">/p; /<div class="tab-content">/q' || true
   )"
-  q="$(get_count "Queued Jobs" "$summary")"
-  ss="$(get_count "Still Succeeding Jobs" "$summary")"
-  sf="$(get_count "Still Failing Jobs" "$summary")"
-  ns="$(get_count "Newly Succeeding Jobs" "$summary")"
-  nf="$(get_count "Newly Failing Jobs" "$summary")"
-  ab="$(get_count "Aborted / Timed out Jobs" "$summary")"
-  nj="$(get_count "New Jobs" "$summary")"
-  q="${q:-0}"; ss="${ss:-0}"; sf="${sf:-0}"; ns="${ns:-0}"
-  nf="${nf:-0}"; ab="${ab:-0}"; nj="${nj:-0}"
+  # Validate every count before any arithmetic. A malformed count fails this
+  # stage, so the previous snapshot is shown as stale, never as fresh.
+  if ! parse_count q "Queued Jobs" "$summary" \
+    || ! parse_count ss "Still Succeeding Jobs" "$summary" \
+    || ! parse_count sf "Still Failing Jobs" "$summary" \
+    || ! parse_count ns "Newly Succeeding Jobs" "$summary" \
+    || ! parse_count nf "Newly Failing Jobs" "$summary" \
+    || ! parse_count ab "Aborted / Timed out Jobs" "$summary" \
+    || ! parse_count nj "New Jobs" "$summary"; then
+    set_refresh_error eval_counts_invalid eval "$id"
+    return 1
+  fi
   parsed_total=$((q + ss + sf + ns + nf + ab + nj))
   if (( parsed_total <= 0 )); then
-    refresh_error="Found eval $id, but could not parse job counts."
+    set_refresh_error eval_counts_invalid eval "$id"
     return 1
   fi
   revision="$(extract_eval_revision "${identity_response:-{}}" "$html")"
   if [[ -z "$revision" ]]; then
     revision="$(entry_string '.candidate.revision')"
   fi
-  entry_json="$(jq -c \
+  if ! updated="$(jq -c \
     --arg revision "$revision" \
     --argjson checkedAt "$now" \
     --argjson queued "$q" \
@@ -877,8 +978,13 @@ refresh_eval_progress() {
           stillFail: $stillFail, nowSucceed: $nowSucceed, nowFail: $nowFail,
           aborted: $aborted, newJobs: $newJobs, total: $total
         }
-    ' <<< "$entry_json")"
+    ' <<< "$entry_json")"; then
+    set_refresh_error eval_counts_invalid eval "$id"
+    return 1
+  fi
+  entry_json="$updated"
   refresh_performed=1
+  progress_refreshed=1
 }
 
 mark_published_candidate() {
@@ -893,19 +999,55 @@ mark_published_candidate() {
   fi
 }
 
+# Count a finished-gate recheck before its request: write the attempt to the
+# cache on top of the snapshot this run started from. A failed or interrupted
+# recheck then still counts toward the cap and its spacing, while the result
+# shown and cached stays the earlier coherent snapshot until a run succeeds.
+record_gate_recheck_attempt() {
+  local attempts="$1" gate_id="$2" updated current
+  # shellcheck disable=SC2016 # $attempts and $now are jq variables.
+  local filter='.gate.revalidationAttempts = $attempts | .gate.revalidationAttemptedAt = $now'
+  entry_json="$(jq -c --argjson attempts "$attempts" --argjson now "$now" "$filter" <<< "$entry_json")"
+  if updated="$(jq -c --argjson attempts "$attempts" --argjson now "$now" --argjson id "$gate_id" \
+    "if .gate.terminal == true and .gate.id == \$id then $filter else . end" \
+    <<< "$original_entry_json")"; then
+    original_entry_json="$updated"
+    current="$entry_json"
+    entry_json="$original_entry_json"
+    write_cache || true
+    entry_json="$current"
+  fi
+}
+
 refresh_gate() {
   load_entry_fields
   local published terminal checked id json build_id build_finished build_status starttime status nixname gate_rev
-  local old_id old_finished old_status fetch_status=0 ttl="$GATE_TTL_SECONDS"
+  local old_id old_finished old_status fetch_status=0 ttl="$GATE_TTL_SECONDS" revalidations=0 changed=0
+  local schedule recheck
   published="$(entry_string '.candidate.published')"
   terminal="$(entry_string '.gate.terminal')"
-  [[ "$published" == "true" || "$terminal" == "true" || -z "$gate_job" ]] && return 0
+  [[ "$published" == "true" || -z "$gate_job" ]] && return 0
   checked="$(entry_number '.gate.checkedAt')"
-  if gate_data_is_hot; then
-    ttl="$HOT_GATE_TTL_SECONDS"
-  fi
-  if (( force_refresh == 0 && checked > 0 )) && ! age_is_due "$checked" "$ttl"; then
-    return 0
+  if [[ "$terminal" == "true" ]]; then
+    revalidations="$(entry_number '.gate.revalidationAttempts')"
+    if (( force_refresh == 0 )); then
+      (( revalidations < TERMINAL_GATE_MAX_REVALIDATIONS )) || return 0
+      retry_schedule schedule "$(entry_number '.gate.revalidationAttemptedAt')" "$checked" \
+        "$((TERMINAL_GATE_REVALIDATION_SECONDS << revalidations))"
+      if [[ "$schedule" == reanchor ]]; then
+        entry_json="$(jq -c --argjson now "$now" '.gate.revalidationAttemptedAt = $now' <<< "$entry_json")"
+      fi
+      [[ "$schedule" == due ]] || return 0
+      revalidations=$((revalidations + 1))
+      record_gate_recheck_attempt "$revalidations" "$(entry_number '.gate.id')"
+    fi
+  else
+    if gate_data_is_hot; then
+      ttl="$HOT_GATE_TTL_SECONDS"
+    fi
+    if (( force_refresh == 0 && checked > 0 )) && ! age_is_due "$checked" "$ttl"; then
+      return 0
+    fi
   fi
   old_id="$(entry_number '.gate.id')"
   old_finished="$(entry_number '.gate.finished')"
@@ -917,6 +1059,7 @@ refresh_gate() {
     if (( checked <= 0 || old_id != 0 )) || [[ "$old_status" != "Queued" ]]; then
       gate_changed=1
     fi
+    [[ "$terminal" == "true" ]] && gate_reopened=1
     entry_json="$(jq -c --argjson checkedAt "$now" '
       .gate = {
         checkedAt: $checkedAt, id: 0, finished: 0, buildStatus: "",
@@ -928,7 +1071,7 @@ refresh_gate() {
     return 0
   fi
   if (( fetch_status != 0 )); then
-    refresh_error="Could not refresh the $gate_label gate for eval #$id."
+    set_refresh_error gate_failed gate "$gate_label" eval "$id"
     return 1
   fi
   # A successful HTTP response is not necessarily a usable gate observation
@@ -954,7 +1097,7 @@ refresh_gate() {
     | .starttime = ((.starttime // 0) | floor)
     | if .buildstatus != null then .buildstatus |= floor else . end
   ' 2>/dev/null <<< "$json")"; then
-    refresh_error="Could not parse the $gate_label gate for eval #$id."
+    set_refresh_error gate_invalid gate "$gate_label" eval "$id"
     return 1
   fi
   build_id="$(jq -r '.id // empty' <<< "$json" 2>/dev/null || true)"
@@ -963,7 +1106,7 @@ refresh_gate() {
   starttime="$(jq -r '.starttime // 0' <<< "$json" 2>/dev/null || true)"
   nixname="$(jq -r '.nixname // empty' <<< "$json" 2>/dev/null || true)"
   if ! [[ "$build_id" =~ ^[1-9][0-9]*$ ]]; then
-    refresh_error="Could not parse the $gate_label gate for eval #$id."
+    set_refresh_error gate_invalid gate "$gate_label" eval "$id"
     return 1
   fi
   # Hydra's OpenAPI contract types `finished` as a boolean, but the live gate
@@ -982,6 +1125,16 @@ refresh_gate() {
   if (( checked <= 0 )) \
     || [[ "$build_id" != "$old_id" || "$build_finished" != "$old_finished" || "$status" != "$old_status" ]]; then
     gate_changed=1
+    changed=1
+  fi
+  # A changed gate starts a fresh revalidation schedule once it finishes. A
+  # successful recheck of an unchanged finished gate, automatic or by Refresh,
+  # is the latest attempt that spaces the next one.
+  (( changed == 1 )) && revalidations=0
+  recheck=false
+  [[ "$terminal" == true && "$changed" == 0 && "$build_finished" == 1 ]] && recheck=true
+  if [[ "$terminal" == "true" && "$build_finished" != "1" ]]; then
+    gate_reopened=1
   fi
   entry_json="$(jq -c \
     --argjson checkedAt "$now" \
@@ -991,7 +1144,9 @@ refresh_gate() {
     --argjson starttime "$starttime" \
     --arg status "$status" \
     --arg nixname "$nixname" \
-    --arg gateRevision "$gate_rev" '
+    --arg gateRevision "$gate_rev" \
+    --argjson revalidations "$revalidations" \
+    --argjson recheck "$recheck" '
       .gate = ((if .gate.id != $id or .gate.finished != $finished or .gate.status != $status
         then {} else (.gate // {}) end) + {
         checkedAt: $checkedAt, id: $id, finished: $finished,
@@ -999,6 +1154,9 @@ refresh_gate() {
         nixname: $nixname, gateRevision: $gateRevision,
         terminal: ($finished == 1)
       })
+      | if $finished == 1 then .gate.revalidationAttempts = $revalidations
+        else del(.gate.revalidationAttempts, .gate.revalidationAttemptedAt) end
+      | if $recheck then .gate.revalidationAttemptedAt = $checkedAt else . end
       | if $gateRevision != "" then .candidate.revision = $gateRevision else . end
     ' <<< "$entry_json")"
   refresh_performed=1
@@ -1007,7 +1165,7 @@ refresh_gate() {
 refresh_constituents() {
   load_entry_fields
   local published terminal gate_id checked json counts failed_count total_count pending_count
-  local attempted attempts
+  local attempted attempts schedule
   local ttl="$CONSTITUENTS_TTL_SECONDS"
   published="$(entry_string '.candidate.published')"
   terminal="$(entry_string '.gate.terminal')"
@@ -1015,17 +1173,23 @@ refresh_constituents() {
   gate_id="$(entry_number '.gate.id')"
   (( gate_id > 0 )) || return 0
   checked="$(entry_number '.gate.constituentsCheckedAt')"
-  # Finalize only valid data. Missing optional terminal enrichment gets a few
-  # spaced retries; a user refresh may repair it after that budget is exhausted.
-  if [[ "$terminal" == "true" && "$checked" -gt 0 ]]; then
-    return 0
-  fi
-  if [[ "$terminal" == "true" ]]; then
+  # Counts of a finished gate are final only when a valid, non-empty list was
+  # read after it finished (a gate change discards older counts). Missing or
+  # empty terminal enrichment gets a few spaced retries. A user refresh rereads
+  # final counts and may repair missing ones after that budget is exhausted.
+  if [[ "$terminal" == "true" ]] && (( checked > 0 )) \
+    && (( $(entry_number '.gate.total') > 0 )); then
+    (( force_refresh == 1 )) || return 0
+  elif [[ "$terminal" == "true" ]]; then
     attempted="$(entry_number '.gate.constituentsAttemptedAt')"
     attempts="$(entry_number '.gate.constituentsAttempts')"
     if (( force_refresh == 0 )); then
       (( attempts >= TERMINAL_CONSTITUENTS_MAX_ATTEMPTS )) && return 0
-      age_is_due "$attempted" "$HOT_CONSTITUENTS_TTL_SECONDS" || return 0
+      retry_schedule schedule "$attempted" 0 "$HOT_CONSTITUENTS_TTL_SECONDS"
+      if [[ "$schedule" == reanchor ]]; then
+        entry_json="$(jq -c --argjson now "$now" '.gate.constituentsAttemptedAt = $now' <<< "$entry_json")"
+      fi
+      [[ "$schedule" == due ]] || return 0
     fi
     (( attempts < TERMINAL_CONSTITUENTS_MAX_ATTEMPTS )) && attempts=$((attempts + 1))
     entry_json="$(jq -c --argjson attemptedAt "$now" --argjson attempts "$attempts" '
@@ -1033,19 +1197,20 @@ refresh_constituents() {
       | .gate.constituentsAttempts = $attempts
     ' <<< "$entry_json")"
     refresh_performed=1
-  fi
-  if gate_data_is_hot; then
-    ttl="$HOT_CONSTITUENTS_TTL_SECONDS"
-  fi
-  if (( force_refresh == 0 && gate_changed == 0 && checked > 0 )) \
-    && ! age_is_due "$checked" "$ttl"; then
-    return 0
+  else
+    if gate_data_is_hot; then
+      ttl="$HOT_CONSTITUENTS_TTL_SECONDS"
+    fi
+    if (( force_refresh == 0 && gate_changed == 0 && checked > 0 )) \
+      && ! age_is_due "$checked" "$ttl"; then
+      return 0
+    fi
   fi
   if ! json="$(fetch_url 20 "application/json" "$base_url/build/$gate_id/constituents")"; then
     if [[ "$terminal" == "true" ]]; then
       return 0
     fi
-    refresh_error="Could not refresh blocker constituents for gate build $gate_id."
+    set_refresh_error constituents_failed build "$gate_id"
     return 1
   fi
   counts="$(jq -rse '
@@ -1069,7 +1234,7 @@ refresh_constituents() {
     if [[ "$terminal" == "true" ]]; then
       return 0
     fi
-    refresh_error="Could not parse blocker constituents for gate build $gate_id."
+    set_refresh_error constituents_invalid build "$gate_id"
     return 1
   fi
   entry_json="$(jq -c \
@@ -1082,7 +1247,8 @@ refresh_constituents() {
       | .gate.total = $total
       | .gate.pending = $pending
       | .gate.terminal = (.gate.finished == 1)
-      | del(.gate.constituentsAttempts, .gate.constituentsAttemptedAt)
+      | if $total > 0 or .gate.finished != 1
+        then del(.gate.constituentsAttempts, .gate.constituentsAttemptedAt) else . end
     ' <<< "$entry_json")"
   refresh_performed=1
 }
@@ -1090,13 +1256,13 @@ refresh_constituents() {
 render_status() {
   load_entry_fields
   local stale_mode="${1:-0}"
-  local failure_message="${2:-}"
   local queued still_succeed still_fail now_succeed now_fail aborted new_jobs
   local total succeeded failed pending finished percent_precise eval_progress_score health_score
-  local tested_status tested_build_id gate_total gate_failed gate_pending gate_score=""
-  local channel_rev candidate_rev channel_short_rev eval_short_rev channel_revision_status
-  local readiness readiness_detail launched readiness_number color icon tooltip last_good_tooltip
-  local raw_state presentation_state observed_at stale_age=0 age_minutes=0
+  local tested_status gate_status tested_build_id gate_total gate_failed gate_pending gate_score=""
+  local channel_rev candidate_rev channel_short_rev="" eval_short_rev=""
+  local readiness readiness_percent="" detail launched=false readiness_number color icon
+  local raw_state presentation_state observed_at stale=false stale_age=0 error_key=""
+  local -a error_params=()
 
   channel="$(entry_string '.discovery.resolvedChannel')"
   project="$(entry_string '.discovery.project')"
@@ -1114,13 +1280,13 @@ render_status() {
   new_jobs="$(entry_number '.progress.newJobs')"
   total="$(entry_number '.progress.total')"
   if (( total <= 0 )); then
-    fail_json "Hydra status unavailable\nNo cached progress is available for $configured_channel."
+    fail_json no_cached_progress channel "$configured_channel"
   fi
   succeeded=$((still_succeed + now_succeed))
   failed=$((still_fail + now_fail + aborted))
   pending=$((queued + new_jobs))
   finished=$((succeeded + failed))
-  percent_precise="$(awk -v f="$finished" -v t="$total" 'BEGIN { printf "%.1f%%", (f / t) * 100 }')"
+  percent_precise="$(awk -v f="$finished" -v t="$total" 'BEGIN { printf "%.1f", (f / t) * 100 }')"
   eval_progress_score="$(awk -v f="$finished" -v t="$total" 'BEGIN { printf "%.0f", (f / t) * 100 }')"
   health_score="$(awk -v f="$finished" -v t="$total" -v bad="$failed" '
     BEGIN {
@@ -1129,12 +1295,13 @@ render_status() {
       if (score < 0) score = 0; printf "%.0f", score;
     }')"
 
-  tested_status="$(entry_string '.gate.status')"; tested_status="${tested_status:-not used}"
+  tested_status="$(entry_string '.gate.status')"
+  gate_status_key gate_status "$tested_status"
   tested_build_id="$(entry_number '.gate.id')"; (( tested_build_id > 0 )) || tested_build_id=""
-  gate_total="$(entry_string '.gate.total')"
-  gate_failed="$(entry_string '.gate.failed')"
-  gate_pending="$(entry_string '.gate.pending')"
-  if [[ "$gate_total" =~ ^[0-9]+$ && "$gate_total" -gt 0 ]]; then
+  gate_total="$(entry_number '.gate.total' '')"
+  gate_failed="$(entry_number '.gate.failed' '')"
+  gate_pending="$(entry_number '.gate.pending' '')"
+  if [[ -n "$gate_total" ]] && (( gate_total > 0 )); then
     gate_score="$(awk -v total="$gate_total" -v failed="${gate_failed:-0}" -v pending="${gate_pending:-0}" '
       BEGIN {
         done = total - pending; if (done < 0) done = 0;
@@ -1146,73 +1313,60 @@ render_status() {
 
   channel_rev="$(entry_string '.channel.revision')"
   candidate_rev="$(entry_string '.candidate.revision')"
-  channel_short_rev="unknown"; channel_revision_status="unavailable"
-  if [[ "$channel_rev" =~ ^[0-9a-f]{40}$ ]]; then
-    channel_short_rev="${channel_rev:0:12}"; channel_revision_status="known"
-  fi
-  eval_short_rev="unknown"
+  [[ "$channel_rev" =~ ^[0-9a-f]{40}$ ]] && channel_short_rev="${channel_rev:0:12}"
   [[ "$candidate_rev" =~ ^[0-9a-f]{12}([0-9a-f]{28})?$ ]] && eval_short_rev="${candidate_rev:0:12}"
 
+  # `detail` is a stable key; the service shows it as detail.<key>.
   readiness="$(awk -v s="$health_score" 'BEGIN { if (s > 98) s = 98; printf "%.0f%%", s }')"
-  readiness_detail="waiting for eval completion"
-  launched=0
+  detail="waiting_eval"
   if [[ "$(entry_string '.candidate.published')" == "true" ]]; then
     readiness="Launched"
-    readiness_detail="launched: latest visible eval is published; update now"
-    launched=1
-  elif [[ "${gate_failed:-0}" =~ ^[0-9]+$ && "${gate_failed:-0}" -gt 0 ]]; then
+    detail="launched"
+    launched=true
+  elif [[ -n "$gate_failed" ]] && (( gate_failed > 0 )); then
     if [[ -n "$gate_score" ]]; then
       readiness="$(awk -v s="$gate_score" 'BEGIN { if (s > 85) s = 85; printf "%.0f%%", s }')"
     else
       readiness="$(awk -v s="$health_score" 'BEGIN { if (s > 85) s = 85; printf "%.0f%%", s }')"
     fi
-    readiness_detail="blocked: $gate_label gate has $gate_failed failed blocker constituents"
+    detail="blocked_constituents"
   elif status_is_blocked "$tested_status"; then
     if [[ -n "$gate_score" ]]; then
       readiness="$(awk -v s="$gate_score" 'BEGIN { if (s > 85) s = 85; printf "%.0f%%", s }')"
-      readiness_detail="blocked: $gate_label gate is $tested_status; blocker failures present"
+      detail="blocked_status_failures"
     else
       readiness="$(awk -v s="$health_score" 'BEGIN { if (s > 85) s = 85; printf "%.0f%%", s }')"
-      readiness_detail="blocked: $gate_label gate is $tested_status"
+      detail="blocked_status"
     fi
   elif [[ "$tested_status" == "Succeeded" ]]; then
     if (( pending == 0 )); then
-      readiness="100%"; readiness_detail="imminent: channel gate passed; waiting for channel publication"
+      readiness="100%"; detail="imminent"
     else
       readiness="$(awk -v s="$eval_progress_score" 'BEGIN { if (s > 99) s = 99; printf "%.0f%%", s }')"
-      readiness_detail="close: channel gate passed; candidate eval queue still draining"
+      detail="close_draining"
     fi
   elif [[ -n "$gate_score" ]]; then
     readiness="$(awk -v g="$gate_score" -v e="$eval_progress_score" 'BEGIN { s = (g * .70) + (e * .30); if (s > 98) s = 98; printf "%.0f%%", s }')"
-    readiness_detail="waiting for $gate_label gate: $tested_status"
+    detail="waiting_gate"
   elif [[ -n "$gate_job" ]]; then
     readiness="$(awk -v s="$health_score" 'BEGIN { if (s > 70) s = 70; printf "%.0f%%", s }')"
-    readiness_detail="$gate_label gate unresolved: $tested_status"
+    detail="gate_unresolved"
   fi
 
-  if [[ "$readiness" =~ ^[0-9]+%$ ]]; then readiness_number="${readiness%%%}"; else readiness_number=100; fi
+  if [[ "$readiness" =~ ^[0-9]+%$ ]]; then
+    readiness_number="${readiness%%%}"
+    readiness_percent="$readiness_number"
+  else
+    readiness_number=100
+  fi
   color="$running_color"; icon="$running_icon"
-  if (( launched == 1 )); then color="$launched_color"; icon="$launched_icon"
-  elif [[ "$readiness_detail" == blocked:* ]]; then color="$stalled_color"; icon="$stalled_icon"
+  if [[ "$launched" == true ]]; then color="$launched_color"; icon="$launched_icon"
+  elif [[ "$detail" == blocked_* ]]; then color="$stalled_color"; icon="$stalled_icon"
   elif (( readiness_number >= close_threshold )); then color="$close_color"; icon="$close_icon"; fi
 
-  tooltip="$channel: $readiness
-$readiness_detail
-
-Hydra eval: $project:$jobset #$eval_id
-Gate ($gate_label): $tested_status, build ${tested_build_id:-unknown}
-Gate blockers: ${gate_failed:-unknown} failed, ${gate_pending:-unknown} pending / ${gate_total:-unknown}
-
-Candidate progress: $percent_precise
-Pending jobs: $pending / $total
-Failed/aborted: $failed
-
-Eval revision: $eval_short_rev
-Channel revision: $channel_short_rev ($channel_revision_status)"
-  last_good_tooltip="$tooltip"
   presentation_state="running"
-  if (( launched == 1 )); then presentation_state="launched"
-  elif [[ "$readiness_detail" == blocked:* ]]; then presentation_state="stalled"
+  if [[ "$launched" == true ]]; then presentation_state="launched"
+  elif [[ "$detail" == blocked_* ]]; then presentation_state="stalled"
   elif (( readiness_number >= close_threshold )); then presentation_state="close"; fi
   raw_state="$presentation_state"
   if [[ "$(entry_string '.candidate.published')" == "true" ]]; then
@@ -1222,28 +1376,77 @@ Channel revision: $channel_short_rev ($channel_revision_status)"
   fi
   observed_at="$(entry_number '.observedAt')"
   if (( stale_mode == 1 )); then
+    stale=true
     stale_age=$((now > observed_at ? now - observed_at : 0))
-    age_minutes=$((stale_age / 60))
-    tooltip="$tooltip
-
-Last known status: $age_minutes minute(s) old.
-Refresh failed: $failure_message"
     raw_state="stale"
-    emit_payload "$raw_state" "$presentation_state" "$readiness" "$icon" "$tooltip" "$color" "$color" "$evals_url" "$channel" true "$stale_age" "$observed_at" "$failure_message" "$last_good_tooltip"
-  else
-    emit_payload "$raw_state" "$presentation_state" "$readiness" "$icon" "$tooltip" "$color" "$color" "$evals_url" "$channel" false 0 "$observed_at" "" "$last_good_tooltip"
+    error_key="$refresh_error"
+    error_params=("${refresh_error_params[@]}")
   fi
+
+  jq -cn \
+    --arg state "$raw_state" \
+    --arg presentationState "$presentation_state" \
+    --arg text "$readiness" \
+    --arg icon "$icon" \
+    --arg color "$color" \
+    --arg url "$evals_url" \
+    --arg channel "$channel" \
+    --argjson stale "$stale" \
+    --argjson staleAgeSeconds "$stale_age" \
+    --argjson observedAt "$observed_at" \
+    --arg error "$error_key" \
+    --arg readiness "$readiness_percent" \
+    --argjson launched "$launched" \
+    --arg detail "$detail" \
+    --arg project "$project" \
+    --arg jobset "$jobset" \
+    --arg evalId "$eval_id" \
+    --arg gateLabel "$gate_label" \
+    --arg gateStatus "$gate_status" \
+    --arg gateBuild "$tested_build_id" \
+    --arg gateFailed "$gate_failed" \
+    --arg gatePending "$gate_pending" \
+    --arg gateTotal "$gate_total" \
+    --arg progressPercent "$percent_precise" \
+    --arg pending "$pending" \
+    --arg total "$total" \
+    --arg failed "$failed" \
+    --arg evalRevision "$eval_short_rev" \
+    --arg channelRevision "$channel_short_rev" \
+    "$JQ_ERROR_PARAMS"'
+    def number: if . == "" then null else tonumber end;
+    {
+      state: $state, presentationState: $presentationState, pollState: $state,
+      text: $text, icon: $icon, iconColor: $color, textColor: $color,
+      url: $url, channel: $channel, stale: $stale,
+      staleAgeSeconds: $staleAgeSeconds, observedAt: $observedAt,
+      error: $error, errorParams: error_params,
+      facts: ({
+        readiness: ($readiness | number), launched: $launched, detail: $detail,
+        project: $project, jobset: $jobset, evalId: ($evalId | number),
+        gateLabel: $gateLabel, gateStatus: $gateStatus,
+        gateBuild: ($gateBuild | number), gateFailed: ($gateFailed | number),
+        gatePending: ($gatePending | number), gateTotal: ($gateTotal | number),
+        progressPercent: $progressPercent, pending: ($pending | number),
+        total: ($total | number), failed: ($failed | number),
+        evalRevision: $evalRevision, channelRevision: $channelRevision
+      } | with_entries(select(.value != null and .value != "")))
+    }' --args "${error_params[@]}"
 }
 
+# Serve the snapshot from before this run as stale, or fail without one. The
+# reason is the key recorded by set_refresh_error.
 handle_refresh_failure() {
-  local message="$1"
+  stop_if_orphaned
   if jq -e '(.candidate.id | type == "number") and (.progress.total // 0) > 0' >/dev/null 2>&1 <<< "$original_entry_json"; then
     entry_json="$original_entry_json"
-    render_status 1 "$message"
+    render_status 1
     exit 0
   fi
-  fail_json "Hydra status unavailable\n$message"
+  fail_json "$refresh_error" "${refresh_error_params[@]}"
 }
+
+uptime_centiseconds started_cs
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -1302,12 +1505,17 @@ while [[ $# -gt 0 ]]; do
       force_refresh=1
       shift
       ;;
+    --deadline-seconds)
+      require_arg "$1" "${2:-}"
+      deadline_seconds="${2:-}"
+      shift 2
+      ;;
     -h|--help)
       usage
       exit 0
       ;;
     *)
-      fail_json "Unsupported option: $1"
+      fail_json invalid_argument option "$1"
       ;;
   esac
 done
@@ -1325,12 +1533,16 @@ if ! command -v jq >/dev/null 2>&1; then
 fi
 for cmd in curl timeout perl grep awk sed head tr date cat flock mkdir mv rm; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
-    fail_json "Missing required command: $cmd"
+    fail_json missing_command command "$cmd"
   fi
 done
 if ! [[ "$close_threshold" =~ ^[0-9]+$ ]] || (( close_threshold < 1 || close_threshold > 100 )); then
   close_threshold="90"
 fi
+if ! [[ "$deadline_seconds" =~ ^[1-9][0-9]?$ ]] || (( deadline_seconds > DEFAULT_DEADLINE_SECONDS )); then
+  deadline_seconds="$DEFAULT_DEADLINE_SECONDS"
+fi
+deadline_cs=$(( started_cs + deadline_seconds * 100 ))
 
 now="$(epoch_now)"
 channel_key="$(cache_key_for_channel "$configured_channel")"
@@ -1338,61 +1550,67 @@ identity_response='{}'
 refresh_performed=0
 
 setup_cache
-read_cache || true
-original_entry_json="$entry_json"
-
 if ! acquire_single_flight; then
   load_entry_fields
   if cache_has_progress; then
     if age_is_due "$(entry_number '.progress.checkedAt')" "$PROGRESS_TTL_SECONDS"; then
-      render_status 1 "Another refresh is already in progress."
+      set_refresh_error refresh_in_progress
+      render_status 1
     else
       render_status
     fi
     exit 0
   fi
-  fail_json "Hydra status unavailable\nAnother refresh is still in progress and no cached status is available."
+  fail_json refresh_in_progress
 fi
 
-# The lock winner rereads in acquire_single_flight after waiting for another
-# process. Treat that snapshot as the fallback for every subsequent request.
+# acquire_single_flight read this snapshot while holding the lock. Treat it as
+# the fallback for every subsequent request.
 original_entry_json="$entry_json"
 
+stop_if_orphaned
 if ! resolve_channel; then
-  handle_refresh_failure "$refresh_error"
+  handle_refresh_failure
 fi
+stop_if_orphaned
 if ! refresh_channel_revision; then
-  if ! jq -e '(.candidate.id | type == "number") and (.progress.total // 0) > 0' \
-    >/dev/null 2>&1 <<< "$original_entry_json"; then
-    evals_url=""
-    fail_json "$refresh_error\nValidation URL: $channel_rev_url"
-  fi
-  handle_refresh_failure "$refresh_error"
+  handle_refresh_failure
 fi
+stop_if_orphaned
 if ! refresh_candidate_identity; then
-  handle_refresh_failure "$refresh_error"
+  handle_refresh_failure
 fi
+stop_if_orphaned
 if ! refresh_eval_progress; then
-  handle_refresh_failure "$refresh_error"
+  handle_refresh_failure
 fi
 
 # Publication is deliberately checked before the expensive gate chain. A
 # published candidate cannot become more useful by fetching its constituents.
 mark_published_candidate
+stop_if_orphaned
 if ! refresh_gate; then
-  handle_refresh_failure "$refresh_error"
+  handle_refresh_failure
+fi
+# Eval counts are not polled while the gate is finished. If Hydra restarted it,
+# read them now rather than one poll interval later.
+if (( gate_reopened == 1 && progress_refreshed == 0 )) && ! refresh_eval_progress; then
+  handle_refresh_failure
 fi
 mark_published_candidate
+stop_if_orphaned
 if ! refresh_constituents; then
-  handle_refresh_failure "$refresh_error"
+  handle_refresh_failure
 fi
 
 if ! cache_has_progress; then
-  handle_refresh_failure "No coherent Hydra progress snapshot was produced."
+  set_refresh_error snapshot_incoherent
+  handle_refresh_failure
 fi
 load_entry_fields
 if (( refresh_performed == 1 )) || [[ "$(entry_number '.observedAt')" == "0" ]]; then
   entry_json="$(jq -c --argjson observedAt "$now" '.observedAt = $observedAt' <<< "$entry_json")"
 fi
+stop_if_orphaned
 write_cache || true
 render_status

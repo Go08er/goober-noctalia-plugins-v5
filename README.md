@@ -14,7 +14,7 @@ catalogs; add it as a custom Git source using one of the methods below.
 
 | Plugin | Version | Status |
 | --- | --- | --- |
-| `goober/hydra-update-examiner` | `0.4.1` | API 15 minimum, streamlined v5 settings |
+| `goober/hydra-update-examiner` | `0.4.2` | API 15 minimum, streamlined v5 settings |
 | `goober/wall-in-one` | `0.2.0` | **Pre-alpha, in testing.** API 32 minimum (hosts at API 17–31 get `0.1.3`); launcher and thin client for the [Wall-in-One](https://github.com/Go08er/wall-in-one) app, which is also pre-alpha |
 
 ## Repository layout

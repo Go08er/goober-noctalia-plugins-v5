@@ -18,12 +18,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
+        # The default shallow checkout is enough: the Hydra parity baseline is
+        # a vendored test fixture, not read from Git history.
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # The Hydra request-budget suite compares against the pre-refactor
-          # helper read from an earlier revision, so the default shallow
-          # checkout is not enough.
-          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0

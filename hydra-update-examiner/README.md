@@ -36,7 +36,8 @@ when a channel will advance.
 - `widget.luau` is a thin bar client watching the shared status channel.
 - `panel.luau` is the native attached action surface opened by right click.
 - `plugin.toml` generates native settings UI; there is no QML settings page.
-- `scripts/hydra-channel-progress` is the request-budgeted shell backend.
+- `scripts/hydra-channel-progress` is the request-budgeted shell backend. It
+  reports facts and stable keys; the service builds all text from `translations/`.
 
 One service feeds every widget placement, avoiding duplicate requests when the
 widget appears on multiple bars or monitors. Failed refreshes retain the last
@@ -143,8 +144,9 @@ noctalia msg plugin goober/hydra-update-examiner:status all force-refresh
 noctalia msg plugin goober/hydra-update-examiner:status all open
 ```
 
-Both refresh IPC actions bypass the network-data TTLs; `force-refresh` also
-bypasses the 30-second click cooldown. Scheduled polls continue to use cache.
+Both refresh IPC actions bypass the network-data TTLs and reread a finished
+gate; `force-refresh` also bypasses the 30-second click cooldown. Scheduled
+polls continue to use cache.
 
 The actions panel is also addressable for testing or automation:
 
@@ -300,16 +302,22 @@ IDs and is not suitable for a 55-second widget backend. The eval page supplies
 the grouped counts and revision in one response. Public services receive normal
 connection metadata such as IP address and user agent.
 
-There is a single in-process polling service and a click cooldown. A bounded,
+There is a single in-process polling service and a click cooldown, measured on
+a monotonic clock so that setting the clock back cannot extend it. A bounded,
 single-entry cache and cross-process `flock` prevent overlapping helper
-invocations from stampeding Hydra. The backend has a 55-second overall
-deadline. Temporary Hydra outages keep the last known result visible with a
-stale age when a cached result exists, or produce an error before the first
-successful observation.
+invocations from stampeding Hydra; each invocation reads the cache only while
+holding the lock. The helper stops itself after 50 seconds, or sooner if the
+service that started it exits. Its requests stay in its process group, so the
+service's 55-second timeout also ends any request in flight. Noctalia cannot
+cancel a running command when a plugin unloads, so these limits end it instead.
+Temporary Hydra outages keep the last known result visible with a stale age
+when a cached result exists, or produce an error before the first successful
+observation.
 
 Requests and redirects are restricted to HTTPS, with a five-second connection
-timeout and a 16 MiB response ceiling. Oversized or malformed responses use the
-same failure handling as an unavailable endpoint.
+timeout and a 16 MiB response ceiling. Oversized or malformed responses,
+including evaluation counts that are not decimal numbers of at most nine digits,
+use the same failure handling as an unavailable endpoint.
 
 The fixed-slot cache is
 `$XDG_CACHE_HOME/hydra-update-examiner/state.json`, falling back to
@@ -332,11 +340,13 @@ responses. Stable aliases normally keep their resolved release indefinitely;
 if the expected May/November release does not exist yet, the cached fallback is
 marked provisional and discovery retries once per day until it appears.
 
-A finished gate keeps valid final blocker counts without polling them again.
-If those optional counts cannot be fetched or validated, known gate status
-remains visible with unknown counts. Automatic attempts are spaced at least
-fifteen minutes apart and capped at three per gate; manual refresh can retry
-missing counts after that cap.
+Hydra can restart a finished build under the same ID, so a finished gate gets
+up to three recheck attempts, 2, 4 and 8 hours apart; a failed attempt counts
+too. If it is running again, its gate, blocker and eval counts are read at once. Blocker counts of a finished
+gate are final only when a non-empty list was read after it finished. If they
+cannot be fetched or validated, or the list is empty, known gate status remains
+visible and the counts are retried at least fifteen minutes apart, at most three
+times per gate. Refresh rereads a finished gate and its counts at any time.
 
 ## Development note
 

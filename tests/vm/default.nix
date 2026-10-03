@@ -43,6 +43,16 @@ let
 
       printf '%s\n' "$url" >> /tmp/noctalia-vm-curl.log
 
+      # The unload check makes every Hydra request hang. Like a real curl
+      # process, a TERM ends the request and its sleeper.
+      if [[ -e /tmp/noctalia-vm-slow-curl && "$url" == https://hydra.nixos.org/* ]]; then
+        sleep 117 &
+        sleeper=$!
+        trap 'kill "$sleeper" 2>/dev/null || true; exit 143' TERM INT
+        wait "$sleeper" || true
+        exit 28
+      fi
+
       case "$url" in
         "https://channels.nixos.org/nixos-unstable/git-revision")
           printf '%s\n' "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -271,6 +281,7 @@ pkgs.testers.runNixOSTest (
     testScript = ''
       import pathlib
       import shlex
+      from datetime import timedelta
 
       journal = "journalctl -u noctalia-vm-session.service -b --no-pager"
 
@@ -395,7 +406,7 @@ pkgs.testers.runNixOSTest (
       )
 
       plugin_list = noctalia_msg("plugins list")
-      assert "${pluginId} [${sourceName}] 0.4.1 enabled" in plugin_list
+      assert "${pluginId} [${sourceName}] 0.4.2 enabled" in plugin_list
       assert "incompatible" not in plugin_list
 
       assert noctalia_msg(
@@ -639,6 +650,63 @@ pkgs.testers.runNixOSTest (
           f"{empty_result} -format %k info:"
       ))
       assert empty_colors <= 2, f"glyph search did not clear its result: {empty_colors} colors"
+
+      # Noctalia cannot cancel runAsync work when a plugin unloads. Disable
+      # the plugin while its helper waits on a hung request, then take a
+      # process census. The host starts the command in a new process group
+      # inside Noctalia's session, so the census is that group plus every
+      # process in the helper's session that did not exist before the
+      # dispatch. (Only a process that left the session with setsid could
+      # escape it.)
+      lock = "${cacheRoot}/hydra-update-examiner/state.lock"
+      machine.fail("pgrep -u ${testUser} -f hydra-channel-progress")
+
+      def process_table() -> dict[str, tuple[str, str]]:
+          rows = machine.succeed("ps -e -o pid=,pgid=,sid=").split("\n")
+          return {row.split()[0]: (row.split()[1], row.split()[2]) for row in rows if row.strip()}
+
+      baseline = set(process_table())
+      machine.succeed("touch /tmp/noctalia-vm-slow-curl")
+      assert noctalia_msg(
+          "plugin ${serviceId} all force-refresh"
+      ).strip() == "ok: dispatched 1"
+      machine.wait_until_succeeds("pgrep -u ${testUser} -fx 'sleep 117'", timeout=30)
+      machine.fail(f"flock -n {lock} true")
+      table = process_table()
+      helper = machine.succeed("pgrep -u ${testUser} -o -f hydra-channel-progress").strip()
+      session = table[helper][1]
+      dispatched = {pid for pid, (_, sid) in table.items() if sid == session and pid not in baseline}
+      in_flight = set(machine.succeed(
+          "pgrep -u ${testUser} -f 'hydra-channel-progress|sleep 117'"
+      ).split())
+      assert in_flight <= dispatched, f"census {sorted(dispatched)} misses {in_flight}"
+      # Everything the dispatch started shares one process group, the one the
+      # host signals at its own timeout; no request runs in a group of its own.
+      groups = {table[pid][0] for pid in dispatched}
+      assert len(groups) == 1, f"dispatch {sorted(dispatched)} spans process groups {groups}"
+      census = (
+          "ps -e -o pid=,pgid=,sid= | awk "
+          f"-v group={groups.pop()} -v sid={session} "
+          f"-v baseline={shlex.quote(' '.join(sorted(baseline)))} "
+          "'BEGIN { n = split(baseline, b, \" \"); for (i = 1; i <= n; i++) old[b[i]] = 1 } "
+          "$2 == group || ($3 == sid && !($1 in old)) { print; found = 1 } "
+          "END { exit !found }'"
+      )
+      # A journal cursor keeps the stop proof tied to this disable.
+      cursor = machine.succeed(
+          f"{journal} -n 0 --show-cursor"
+      ).strip().rsplit("cursor: ", 1)[-1]
+      assert noctalia_msg("plugins disable ${pluginId}").strip() == "ok"
+      machine.wait_until_succeeds(
+          f"{journal} --after-cursor={shlex.quote(cursor)} | grep -F -- "
+          + shlex.quote("stopping service '${serviceId}' (no longer active)"),
+          timeout=60,
+      )
+      # The host did not cancel the fetch: the dispatched processes still run.
+      machine.succeed(census)
+      machine.wait_until_fails(census, timeout=timedelta(seconds=70))
+      machine.succeed(f"flock -n {lock} true")
+      machine.succeed("rm /tmp/noctalia-vm-slow-curl")
 
       logs = machine.succeed(journal)
       for forbidden in (
