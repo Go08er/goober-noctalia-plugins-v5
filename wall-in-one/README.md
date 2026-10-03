@@ -154,7 +154,7 @@ click never starts a second process.
 - Noctalia 5.2 or newer (plugin API 32). On an older host, the catalog's
   release row installs companion 0.1.3 (API 17) instead.
 
-Companion **v0.2.0** works with application **v0.1.4** as released. A later
+Companion **v0.2.1** works with application **v0.1.4** as released. A later
 app can add the optional status fields listed under
 [Status fields read when present](#status-fields-read-when-present); the
 panel uses them when they appear. Install the app first, complete its normal

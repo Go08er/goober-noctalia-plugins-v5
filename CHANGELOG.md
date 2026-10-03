@@ -2,6 +2,21 @@
 
 All notable staging changes will be recorded here.
 
+## Unreleased — Wall-in-One companion 0.2.1
+
+### Wall-in-One companion 0.2.1
+
+- A right-click menu for one display ("Play on eDP-2 only", or eDP-2's
+  Next) that stayed open while eDP-2 was unplugged, or while the displays
+  switched to mirrored, no longer sends its action to every display. It sends
+  nothing, and the panel says "eDP-2 is no longer controlled on its own, so
+  nothing was sent." A menu opened for every display stays global. Before,
+  the mirrored "All displays" menu narrowed to its first display if the mode
+  changed while it was open. (Final review F-3.)
+- Correct the READMEs: a direct Rust runtime starts only with an executable
+  override or without `systemctl`; the companion preview has 13 fixtures; and
+  the VM tests pin Noctalia 5.2.0. (Final review D-1, D-3.)
+
 ## 2026-10-02 — HUE 0.4.2 and Wall-in-One companion 0.2.0
 
 ### Hydra Update Examiner 0.4.2
