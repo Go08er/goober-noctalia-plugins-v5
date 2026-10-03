@@ -15,6 +15,8 @@ from typing import Any
 
 import tomllib
 
+from luau_modules import module_paths, module_shim
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -69,15 +71,91 @@ def discover_tool(name: str) -> Path | None:
     return None
 
 
+# Luau helpers appended after service.luau in every service case. `complete`
+# answers the newest process call; the rest build the fake replies.
+SERVICE_HELPERS = r"""
+    local function complete(result)
+        local call = calls[#calls]
+        assert(type(call.callback) == "function", "no pending callback for " .. tostring(call.command))
+        call.answered = true
+        call.callback(result)
+    end
+    -- Answers the newest unanswered call whose command contains `fragment`.
+    local function answer(fragment, result)
+        for index = #calls, 1, -1 do
+            local call = calls[index]
+            if not call.answered and call.callback ~= nil and string.find(call.command, fragment, 1, true) then
+                call.answered = true
+                call.callback(result)
+                return
+            end
+        end
+        error("no pending call matching " .. fragment)
+    end
+    local healthy = { timedOut=false, exitCode=0, stdout="RUNTIME_STATUS", stderr="" }
+    local ok = { timedOut=false, exitCode=0, stdout="", stderr="" }
+    local down = { timedOut=false, exitCode=3, stdout="", stderr="" }
+    -- Lock probe replies: no lock file exists, or the runtime guard / the
+    -- deployed-upgrade lock is held by some process.
+    local free = { timedOut=false, exitCode=0, stdout="F -\nF -\nF -\nM 0:40 /home\n" }
+    local guardHeld = { timedOut=false, exitCode=0,
+        stdout="F 4242 /run/user/1000\nF -\nF -\nM 0:30 /run/user/1000\nL 00:1e:4242 777\n" }
+    local upgradeHeld = { timedOut=false, exitCode=0,
+        stdout="F 11 /home\nF 4243 /home\nF 12 /home\nM 0:40 /home\nL 00:28:4243 778\n" }
+    local unknown = { timedOut=false, exitCode=0, stdout="X\n" }
+    local function unit(active, result, extra)
+        local lines = {
+            "LoadState=loaded",
+            "ActiveState=" .. active,
+            "SubState=" .. (if active == "failed" then "failed" elseif active == "active" then "running" else "dead"),
+            "Result=" .. (result or "success"),
+            "ExecMainStatus=0",
+            "ExecStartPre={ path=wall-in-one ; argv[]=wall-in-one --service-startup-prepare ; code=exited ; status=0 }",
+        }
+        if extra ~= nil then table.insert(lines, extra) end
+        return { timedOut=false, exitCode=0, stdout=table.concat(lines, "\n") .. "\n", stderr="" }
+    end
+    local function ran(fragment)
+        return string.find(calls[#calls].command, fragment, 1, true) ~= nil
+    end
+    local function expect(fragment)
+        assert(ran(fragment), "expected " .. fragment .. ", ran: " .. tostring(calls[#calls].command))
+    end
+    local function count(fragment)
+        local found = 0
+        for _, call in ipairs(calls) do
+            if string.find(call.command, fragment, 1, true) then found += 1 end
+        end
+        return found
+    end
+    local function tick(seconds)
+        now += seconds
+        update()
+    end
+    local function published() return states[STATE_KEY] end
+"""
+
+
 class ThinClientContract(unittest.TestCase):
     def test_manifest_translations_and_entries(self) -> None:
         manifest_source = read("plugin.toml")
         manifest = tomllib.loads(manifest_source)
         self.assertEqual(manifest["id"], "goober/wall-in-one")
         self.assertEqual(manifest["name"], "Wall-in-One")
-        self.assertEqual(manifest["version"], "0.1.3")
-        self.assertEqual(manifest["plugin_api"], 17)
-        self.assertEqual(manifest["dependencies"], ["wall-in-one"])
+        self.assertEqual(manifest["version"], "0.2.0")
+        # Noctalia 5.2's level: modules (22), context menus (28) and
+        # container tooltips (32). Older hosts get 0.1.3 from catalog.toml.
+        self.assertEqual(manifest["plugin_api"], 32)
+        catalog = tomllib.loads((ROOT.parent / "catalog.toml").read_text(encoding="utf-8"))
+        row = next(item for item in catalog["plugin"] if item["id"] == "goober/wall-in-one")
+        self.assertEqual(
+            row["release"],
+            [{"plugin_api": 17, "version": "0.1.3", "rev": "931dba1b00e64150c028783dcfe8184f1e329b12"}],
+        )
+        controls = manifest["panel"][0]
+        self.assertEqual((controls["width"], controls["height"]), (380, 600))
+        self.assertEqual(controls["placement"], "attached")
+        self.assertEqual(manifest["dependencies"], ["wall-in-one", "stat", "awk"])
 
         expected = {
             "service": [("control", "service.luau")],
@@ -111,35 +189,85 @@ class ThinClientContract(unittest.TestCase):
                 r'(?:label_key|description_key)\s*=\s*"([^"]+)"', manifest_source
             )
         )
-        for entry_name in declared:
+        sources_by_name = {name: read(name) for name in declared}
+        sources_by_name.update(
+            {f"lib/{path.name}": path.read_text(encoding="utf-8") for path in module_paths()}
+        )
+        for entry_name, entry_source in sources_by_name.items():
             referenced.update(
                 re.findall(
-                    r'noctalia\.(?:tr|trp)\(\s*["\']([^"\']+)["\']', read(entry_name)
+                    r'noctalia\.(?:tr|trp)\(\s*["\']([^"\']+)["\']', entry_source
                 )
             )
         # These keys are selected dynamically, so a literal tr() scan cannot
         # see them.
-        referenced.update(
-            {
-                "panel.playback.pause",
-                "panel.playback.paused",
-                "panel.playback.play",
-                "panel.playback.playing",
-                "panel.playback.stopped",
-                "panel.modes.app_default",
-                "panel.modes.manual",
-                "panel.modes.off",
-                "panel.modes.on",
-                "panel.modes.turn_off",
-                "panel.modes.turn_on",
-                "panel.playlists.empty",
-                "panel.playlists.unavailable",
-                "panel.schedule.following",
-                "panel.schedule.manual",
-            }
-        )
+        dynamic = {
+            "panel.banner.battery",
+            "panel.banner.power_unknown",
+            "panel.card.paused",
+            "panel.card.playing",
+            "panel.card.still_only",
+            "panel.links.displays",
+            "panel.links.library",
+            "panel.links.playlists",
+            "panel.links.schedule",
+            "panel.playlists.empty",
+            "panel.playlists.unavailable",
+            "panel.transport.pause",
+            "panel.transport.play_all",
+            "panel.transport.resume",
+            "panel.card.starting",
+            "panel.life.checking",
+            "panel.life.config_error",
+            "panel.life.config_error_detail",
+            "panel.life.error",
+            "panel.life.disabled",
+            "panel.life.disabled_detail",
+            "panel.life.not_installed",
+            "panel.life.not_installed_detail",
+            "panel.life.restarting",
+            "panel.life.restarting_in",
+            "panel.life.retrying_in",
+            "panel.life.start_limit",
+            "panel.life.unit_unavailable",
+            "panel.life.updating",
+            "panel.life.updating_detail",
+            "panel.summary.config_error",
+            "panel.summary.disabled",
+            "panel.summary.error",
+            "panel.summary.not_installed",
+            "panel.summary.restarting",
+            "panel.summary.start_limit",
+            "panel.summary.starting",
+            "panel.summary.unit_unavailable",
+            "panel.summary.updating",
+            "widget.cannot_start",
+            "widget.disabled",
+            "widget.not_installed",
+            "widget.restarting",
+            "widget.starting",
+            "widget.stopped",
+            "widget.updating",
+            "reason.assignment",
+            "reason.default",
+            "reason.manual",
+            "reason.schedule",
+            "state.startup_timed_out",
+            "state.unit_query_timed_out",
+            "state.unit_start_timed_out",
+        }
+        sources = "\n".join(sources_by_name.values())
+        for key in dynamic:
+            self.assertIn(f'"{key}"', sources, f"stale dynamic translation key: {key}")
+        referenced.update(dynamic)
         missing = referenced - translations.keys()
         self.assertFalse(missing, f"missing translations: {missing}")
+        unused = {
+            key
+            for key in translations.keys() - referenced
+            if not key.startswith(("settings.", "display_mode."))
+        }
+        self.assertFalse(unused, f"unused translations: {unused}")
 
         actions = manifest["widget"][0]["actions"]
         self.assertEqual(
@@ -153,26 +281,19 @@ class ThinClientContract(unittest.TestCase):
 
     def test_service_launch_and_retry_contract_is_explicit(self) -> None:
         source = read("service.luau")
-        self.assertEqual(source.count("noctalia.runAsync("), 4)
+        # Status/actions, open-app, startup steps, the detached runtime, the
+        # unit inspection and the lock probe: nothing else spawns a process.
+        self.assertEqual(source.count("noctalia.runAsync("), 6)
+        keepalive = (ROOT / "lib" / "keepalive.luau").read_text(encoding="utf-8")
 
-        begin = source[
-            source.index("local function beginLaunch") : source.index(
-                "local function finish"
-            )
-        ]
-        direct = source[
-            source.index("launchDirect = function") : source.index(
-                "local function beginLaunch"
-            )
-        ]
+        direct = source[source.index("launchDirect = function") : source.index("local function startNow")]
+        start = source[source.index("local function startNow") : source.index("local function probeAndStart")]
         # Without a user unit, the standalone Rust runtime is what should idle
         # all session. Its wait mode is quiet before the first app-written
         # configuration appears; the old Python service is not a fallback
         # because it cannot publish the required atomic inventory.
         runtime = source[
-            source.index("local function runtimeBinary") : source.index(
-                "launchDirect = function"
-            )
+            source.index("local function runtimeBinary") : source.index("local function planRestart")
         ]
         self.assertIn('"wall-in-one-service"', runtime)
         self.assertIn("noctalia.fileExists(sibling)", runtime)
@@ -182,22 +303,24 @@ class ThinClientContract(unittest.TestCase):
         self.assertIn('shellQuote(runtime) .. " --wait-for-config"', direct)
         self.assertIn('noctalia.tr("state.missing_runtime")', direct)
         self.assertNotIn('shellQuote(command) .. " --service"', direct)
-        self.assertIn('--service-startup-prepare', direct)
-        self.assertIn('--check-config', direct)
-        self.assertIn('local SYSTEMD_START = "systemctl --user start wall-in-one.service"', source)
-        self.assertIn('configuredOverride() == "" and noctalia.commandExists("systemctl")', begin)
-        self.assertIn(
-            "startupStep(SYSTEMD_START, STARTUP_PREPARE_TIMEOUT_MS, function()", begin
-        )
-        self.assertIn("launchDirect(command)", begin)
+        self.assertIn("--service-startup-prepare", direct)
+        self.assertIn("--check-config", direct)
+        self.assertIn('M.START = "systemctl --user start wall-in-one.service"', keepalive)
+        self.assertIn('M.RESET_FAILED = "systemctl --user reset-failed wall-in-one.service"', keepalive)
+        self.assertIn('configuredOverride() == "" and noctalia.commandExists("systemctl")', source)
+        self.assertIn("startupStep(keepalive.START, STARTUP_PREPARE_TIMEOUT_MS, function()", start)
+        self.assertIn("launchDirect(command)", start)
+        # Every start goes through the lock probe first.
+        self.assertEqual(source.count("startNow()"), 2, "one definition and one call")
+        self.assertIn("startNow()", source[source.index("local function probeAndStart") : source.index("local function runScheduled")])
+        # Burst safety: at most three plugin starts in any 60 s window, well
+        # inside StartLimitBurst=5 even with systemd's own restarts.
+        self.assertIn("M.DELAYS = { 5, 15, 60, 300 }", keepalive)
 
         invoke = source[
             source.index("invoke = function(job)") : source.index("pump = function()")
         ]
         for fragment in (
-            'if job.verb == "open-app" then',
-            'table.insert(parts, "open")',
-            "noctalia.runAsync(table.concat(parts, \" \"))",
             'local parts = { shellQuote(command) }',
             'if job.verb == "health-sync" then',
             'table.insert(parts, "--sync-runtime-health")',
@@ -232,13 +355,11 @@ class ThinClientContract(unittest.TestCase):
         self.assertLess(
             constants["STARTUP_CALL_TIMEOUT_MS"], constants["CALL_TIMEOUT_MS"]
         )
-        self.assertIn("startupDeadline = os.time() + STARTUP_TIMEOUT_SECONDS", begin)
+        self.assertIn("startupDeadline = os.time() + STARTUP_TIMEOUT_SECONDS", start)
         self.assertIn("if os.time() >= startupDeadline then", source)
         self.assertIn("if #queue >= QUEUE_LIMIT then", source)
-        self.assertIn(
-            "noctalia.setUpdateInterval(if launching then STARTUP_POLL_MS else configuredIntervalMs())",
-            source,
-        )
+        self.assertIn("interval = STARTUP_POLL_MS", source)
+        self.assertIn("math.min(interval, math.max(TICK_MS, (restartAt - os.time()) * 1000))", source)
         self.assertIn(
             'math.max(5, math.min(300, tonumber(cfg("refresh_interval_seconds")) or 15))',
             source,
@@ -250,15 +371,21 @@ class ThinClientContract(unittest.TestCase):
             "playlist-use",
             "schedule-follow",
             "previous",
-            "toggle",
+            "play",
+            "pause",
             "next",
             "random",
             "stop",
             "shuffle",
             "cycle",
             "open-app",
+            "status",
         ):
             self.assertIn(f'"{verb}"', panel)
+        # The service keeps the runtime up; the panel offers no Start.
+        self.assertNotIn('"launch"', panel)
+        # Mixed playback must never flip into its inverse.
+        self.assertNotIn('"toggle"', panel)
         for authoring_verb in (
             'send("playlists"',
             'send("schedule"',
@@ -269,35 +396,64 @@ class ThinClientContract(unittest.TestCase):
             'send("reload-palette"',
         ):
             self.assertNotIn(authoring_verb, panel)
-        self.assertIn('send("open-app", "schedules")', panel)
-        self.assertIn('send("open-app", "displays")', panel)
-        self.assertIn('glyph = "dice"', panel)
-        self.assertIn('send("stop", nil)', panel)
-        self.assertIn('send("cycle", "default")', panel)
-        self.assertNotIn("panel.playback.shuffle_on", panel)
-        self.assertNotIn("panel.playback.shuffle_off", panel)
+        # Footer links use only pages every supported app's `ctl open`
+        # accepts; deeper pages are used only when the app advertises them.
+        for page in ("browse", "playlists", "schedules", "displays"):
+            self.assertIn(f'page = "{page}"', panel)
+        for deep, fallback in (
+            ('"library:problems"', '"browse"'),
+            ('"settings:battery"', '"settings"'),
+            ('"settings:log"', "nil"),
+        ):
+            self.assertIn(f"openApp({deep}, {fallback})", panel)
+        self.assertIn('"random", noctalia.tr("panel.more.random"), "dice"', panel)
+        self.assertIn('act("stop")', panel)
+        self.assertIn('act("cycle", "default")', panel)
+        # Dropped with the old layout: rotation-mode rows, the stop hint,
+        # Refresh as a permanent button, Plugin settings, assignment text.
+        for removed in ("panel.modes.", "stop_hint", "openSettings", "assigned_playlist", "panel.displays."):
+            self.assertNotIn(removed, panel)
 
         # Inventory comes only from the same decoded status snapshot as the
         # playback state. Runtime listing and display-mutation verbs do not
         # exist and must never be sent while the GUI is closed.
         self.assertIn("noctalia.json.decode(line)", source)
+        for obsolete in ("publishPlaylists", "publishSchedule", "publishDisplays"):
+            self.assertNotIn(obsolete, source)
+        verbs = source[source.index("local VERBS = {") : source.index("local TARGETED_VERBS = {")]
         for obsolete in (
-            "publishPlaylists",
-            "publishSchedule",
-            "publishDisplays",
-            'playlists = true',
-            'schedule = true',
-            'displays = true',
+            "playlists = true",
+            "schedule = true",
+            "displays = true",
             '["display-assign"] = true',
             '["display-clear"] = true',
         ):
-            self.assertNotIn(obsolete, source)
+            self.assertNotIn(obsolete, verbs)
+        # `ctl on <connector> <verb>` mirrors the app's allow-list exactly
+        # (client.py TARGETED_RUNTIME_ARGUMENTS).
+        targeted = source[source.index("local TARGETED_VERBS = {") : source.index("local MAX_CONNECTOR_BYTES")]
+        self.assertEqual(
+            {left or right for left, right in re.findall(r'(?:\["([a-z-]+)"\]|([a-z]+)) = true', targeted)},
+            {
+                "playlist-use",
+                "schedule-follow",
+                "play",
+                "pause",
+                "stop",
+                "toggle",
+                "shuffle",
+                "cycle",
+                "next",
+                "previous",
+                "random",
+            },
+        )
 
     def test_luau_entries_compile_when_compiler_is_available(self) -> None:
         compiler = discover_tool("luau-compile")
         if compiler is None:
             self.skipTest("luau-compile is not discoverable")
-        for entry in sorted(ROOT.glob("*.luau")):
+        for entry in sorted(ROOT.glob("*.luau")) + module_paths():
             completed = subprocess.run(
                 [str(compiler), "--null", str(entry)],
                 cwd=ROOT,
@@ -323,6 +479,7 @@ class ThinClientContract(unittest.TestCase):
             local configuredBinary = "/tmp/wall in ' one/wall-in-one"
             local configuredRuntime = "/tmp/wall in ' one/wall-in-one-service"
             local systemctlAvailable = false
+            local env = { HOME = "/home/tester", XDG_RUNTIME_DIR = "/run/user/1000" }
             local fixtureStatus = {
                 status_version = 2,
                 playlist_id = "day",
@@ -392,6 +549,7 @@ class ThinClientContract(unittest.TestCase):
                     end,
                 },
                 expandPath = function(path) return path end,
+                getenv = function(name) return env[name] end,
                 fileExists = function(path)
                     return path == configuredBinary or path == configuredRuntime
                 end,
@@ -425,77 +583,51 @@ class ThinClientContract(unittest.TestCase):
             }
         """
     def test_service_process_shapes_and_bounds_in_mock_host(self) -> None:
-        runtime = discover_tool("luau")
-        if runtime is None:
-            self.skipTest("standalone luau runtime is not discoverable")
-        prefix = self.service_prefix()
-        checks = r"""
+        self.run_service_case(r"""
             local quotedBinary = "'/tmp/wall in '\"'\"' one/wall-in-one'"
             local quotedRuntime = "'/tmp/wall in '\"'\"' one/wall-in-one-service'"
-            local function complete(index, result)
-                assert(type(calls[index].callback) == "function", "call has no completion callback")
-                calls[index].callback(result)
-            end
-
-            -- The plugin probes first and starts nothing when an existing
-            -- service answers. Exit 3 is the only path that launches one.
+            -- The plugin probes first and starts nothing when the service
+            -- answers.
             assert(#calls == 1 and calls[1].command == quotedBinary .. " ctl status")
             assert(calls[1].timeout == 55000)
-            complete(1, { timedOut = false, exitCode = 3, stdout = "", stderr = "" })
-            assert(#calls == 2 and calls[2].command == quotedBinary .. " --service-startup-prepare")
-            complete(2, { timedOut = false, exitCode = 0, stdout = "", stderr = "" })
-            assert(#calls == 3 and calls[3].command == quotedRuntime .. " --check-config")
-            complete(3, { timedOut = false, exitCode = 0, stdout = "", stderr = "" })
-            -- The remaining assertions concern the runtime client; discard
-            -- the two verified preparation calls from its call history.
-            table.remove(calls, 2)
-            table.remove(calls, 2)
-            assert(#calls == 3, "absent service did not launch and start readiness polling")
-            assert(calls[2].command == quotedRuntime .. " --wait-for-config", calls[2].command)
-            assert(calls[2].callback == nil and calls[2].timeout == nil)
-            assert(calls[3].command == quotedBinary .. " ctl status", calls[3].command)
-            assert(calls[3].timeout == 6000 and type(calls[3].callback) == "function")
-            assert(startupDeadline == 160 and intervals[#intervals] == 250)
-
-            complete(3, {
-                timedOut = false,
-                exitCode = 0,
-                stdout = "RUNTIME_STATUS",
-                stderr = "",
-            })
-            assert(states[STATE_KEY].running == true and states[STATE_KEY].launching == false)
-            assert(states[STATE_KEY].playlist == "Day set" and states[STATE_KEY].entryId == "morning")
-            assert(states[STATE_KEY].shuffle == true and states[STATE_KEY].cycleEnabled == true)
-            assert(states[STATE_KEY].playbackState == "playing" and states[STATE_KEY].stopped == false)
-            assert(states[STATE_KEY].cycleDefault == false and states[STATE_KEY].cycleSource == "manual")
-            assert(intervals[#intervals] == 15000, "successful startup did not restore resting polling")
+            complete(healthy)
+            assert(#calls == 1, "a healthy runtime was started again")
+            assert(published().running == true and published().launching == false)
+            assert(published().lifecycle == "running" and published().restartAt == 0)
+            assert(published().playlist == "Day set" and published().entryId == "morning")
+            assert(published().shuffle == true and published().cycleEnabled == true)
+            assert(published().playbackState == "playing" and published().stopped == false)
+            assert(published().cycleDefault == false and published().cycleSource == "manual")
+            assert(intervals[#intervals] == 15000, "resting polling")
 
             -- That one status reply also publishes the complete menu. No
             -- authoring process or listing round trip exists in this test.
             local menu = states[MENU_KEY]
             assert(#menu.playlists == 2 and menu.playlists[1].name == "Day set")
             assert(menu.playlists[1].active == true and menu.playlists[1].entries == 4)
-            assert(menu.schedule.following == true and menu.schedule.playlist == "Day set")
-            assert(menu.schedules[1].id == "r1" and menu.schedules[1].in_force == true)
+            assert(menu.playlists[1].id == "day" and menu.playlists[1].cover == "")
+            assert(menu.schedule == nil and menu.schedules == nil, "the panel no longer reads rule inventory")
             assert(menu.displays[1].connector == "eDP-1" and menu.displays[1].playlist == "Day set")
-            assert(#calls == 3, "status inventory unexpectedly triggered another control call")
+            -- The bar shows the wallpaper: the still's name, not the playlist.
+            assert(menu.displays[1].name == "morning" and published().showing == "morning")
 
             -- A session-only health record schedules one serialized durable
             -- hand-off. A durable record does not recursively reschedule it.
             fixtureStatus.taboo_entries = { { durable = false } }
             publishStatus("RUNTIME_STATUS")
-            assert(calls[4].command == quotedBinary .. " --sync-runtime-health")
-            assert(calls[4].timeout == 55000)
+            expect(quotedBinary .. " --sync-runtime-health")
+            assert(calls[#calls].timeout == 55000)
             fixtureStatus.taboo_entries = { { durable = true } }
-            complete(4, { timedOut = false, exitCode = 0, stdout = "saved", stderr = "" })
-            assert(calls[5].command == quotedBinary .. " ctl status")
-            complete(5, { timedOut = false, exitCode = 0, stdout = "RUNTIME_STATUS", stderr = "" })
-            assert(#calls == 5, "durable health recursively scheduled another sync")
+            complete({ timedOut = false, exitCode = 0, stdout = "saved", stderr = "" })
+            expect(quotedBinary .. " ctl status")
+            local total = #calls
+            complete(healthy)
+            assert(#calls == total, "durable health recursively scheduled another sync")
 
             fixtureStatus.status_version = 99
             publishStatus("RUNTIME_STATUS")
-            assert(states[STATE_KEY].running == false)
-            assert(string.find(states[STATE_KEY].error, "invalid_status", 1, true) ~= nil)
+            assert(published().running == false)
+            assert(string.find(published().error, "invalid_status", 1, true) ~= nil)
             fixtureStatus.status_version = 2
             fixtureStatus.taboo_entries = {}
             publishStatus("RUNTIME_STATUS")
@@ -506,166 +638,101 @@ class ThinClientContract(unittest.TestCase):
             fixtureStatus.animations_inhibited = true
             fixtureStatus.animation_inhibition_reason = "battery"
             publishStatus("RUNTIME_STATUS")
-            assert(states[STATE_KEY].powerSource == "battery" and states[STATE_KEY].powerAvailable)
-            assert(states[STATE_KEY].stopAnimationsOnBattery and states[STATE_KEY].animationsInhibited)
-            assert(states[STATE_KEY].animationInhibitionReason == "battery")
-            assert(states[STATE_KEY].playbackState == "playing", "power state replaced manual playback")
+            assert(published().powerSource == "battery" and published().powerAvailable)
+            assert(published().stopAnimationsOnBattery and published().animationsInhibited)
+            assert(published().animationInhibitionReason == "battery")
+            assert(published().playbackState == "playing", "power state replaced manual playback")
 
             -- Arguments and a configured path containing spaces and quotes are
-            -- independently shell-quoted; the graphical app is detached.
+            -- independently shell-quoted.
             onIpc("playlist-use", { argument = "Night's set" })
-            assert(calls[6].command == quotedBinary .. " ctl playlist-use 'Night'\"'\"'s set'", calls[6].command)
-            assert(calls[6].timeout == 55000 and type(calls[6].callback) == "function")
-            complete(6, { timedOut = false, exitCode = 0, stdout = "playing Night's set", stderr = "" })
-            assert(calls[7].command == quotedBinary .. " ctl status")
+            expect(quotedBinary .. " ctl playlist-use 'Night'\"'\"'s set'")
+            assert(calls[#calls].timeout == 55000)
+            complete({ timedOut = false, exitCode = 0, stdout = "playing Night's set", stderr = "" })
+            expect(quotedBinary .. " ctl status")
+            complete(healthy)
 
-            -- Startup actions are replayed only after an accepted status-v2
-            -- handshake. A newer schema is presentation-incompatible and
-            -- must fail closed instead of sending the captured mutation.
-            table.clear(queue)
-            busy = false
-            calls = {}
+            -- A startup action replays only after an accepted status-v2
+            -- reply; a newer schema fails closed without sending it.
             fixtureStatus.status_version = 99
-            beginLaunch({ verb = "next", argument = nil })
-            complete(1, { timedOut = false, exitCode = 0, stdout = "", stderr = "" })
-            complete(2, { timedOut = false, exitCode = 0, stdout = "", stderr = "" })
-            table.remove(calls, 1)
-            table.remove(calls, 1)
-            assert(#calls == 2 and calls[2].command == quotedBinary .. " ctl status")
-            complete(2, { timedOut = false, exitCode = 0, stdout = "RUNTIME_STATUS", stderr = "" })
-            assert(#calls == 2, "incompatible status replayed a captured action")
-            assert(states[STATE_KEY].running == false)
+            onIpc("next", nil)
+            complete(down)
+            assert(published().lifecycle == "restarting" and published().restartAt == now + 5)
+            tick(5)
+            expect("wall-in-one-lock-probe")
+            complete(free)
+            expect(quotedBinary .. " --service-startup-prepare")
+            complete(ok)
+            expect(quotedRuntime .. " --check-config")
+            complete(ok)
+            assert(calls[#calls - 1].command == quotedRuntime .. " --wait-for-config")
+            assert(calls[#calls - 1].callback == nil and calls[#calls - 1].timeout == nil)
+            expect(quotedBinary .. " ctl status")
+            assert(calls[#calls].timeout == 6000 and intervals[#intervals] == 250)
+            total = #calls
+            complete(healthy)
+            assert(#calls == total, "incompatible status replayed a captured action")
+            assert(published().running == false)
             fixtureStatus.status_version = 2
-
-            -- Clear the post-change refresh chain before checking presentation.
-            table.clear(queue)
-            busy = false
-            calls = {}
-            onIpc("open-app", nil)
-            assert(#calls == 1 and calls[1].command == quotedBinary)
-            assert(calls[1].callback == nil and calls[1].timeout == nil)
-            calls = {}
-            onIpc("open-app", { argument = "schedules" })
-            assert(#calls == 1 and calls[1].command == quotedBinary .. " ctl open 'schedules'")
-
-            -- Only an explicitly absent unit permits the direct fallback.
-            calls = {}
-            table.clear(queue)
-            busy = false
-            clearLaunch()
-            configuredBinary = ""
-            systemctlAvailable = true
-            onIpc("launch", nil)
-            assert(#calls == 1 and calls[1].command == "systemctl --user show wall-in-one.service --property=LoadState --value")
-            assert(calls[1].timeout == 3000 and type(calls[1].callback) == "function")
-            complete(1, { timedOut = false, exitCode = 0, stdout = "not-found\n", stderr = "" })
-            assert(calls[2].command == "'wall-in-one' --service-startup-prepare")
-            complete(2, { timedOut = false, exitCode = 0, stdout = "", stderr = "" })
-            assert(calls[3].command == "'wall-in-one-service' --check-config")
-            complete(3, { timedOut = false, exitCode = 0, stdout = "", stderr = "" })
-            assert(#calls == 5)
-            assert(calls[4].command == "'wall-in-one-service' --wait-for-config" and calls[4].callback == nil)
-            assert(calls[5].command == "'wall-in-one' ctl status" and calls[5].timeout == 6000)
-
-            -- Loaded-unit failures (including a still-running systemd start)
-            -- preserve the boundary instead of spawning a detached runtime.
-            for _, failure in ipairs({
-                { timedOut = false, exitCode = 1, stdout = "", stderr = "migration blocked" },
-                { timedOut = false, exitCode = 75, stdout = "", stderr = "migration busy" },
-                { timedOut = true, exitCode = 124, stdout = "", stderr = "" },
-            }) do
-                calls = {}
-                table.clear(queue)
-                busy = false
-                clearLaunch()
-                onIpc("launch", nil)
-                complete(1, { timedOut = false, exitCode = 0, stdout = "loaded\n", stderr = "" })
-                assert(calls[2].command == "systemctl --user start wall-in-one.service")
-                assert(calls[2].timeout == 55000)
-                complete(2, failure)
-                assert(#calls == 2, "failed systemd preflight spawned a detached runtime")
-                assert(states[STATE_KEY].running == false and states[STATE_KEY].error ~= "")
-                assert(#states[MENU_KEY].playlists == 0, "failed startup retained stale inventory")
-            end
-
-            -- A masked unit or failed load-state query is not an absent unit.
-            for _, result in ipairs({
-                { timedOut = false, exitCode = 0, stdout = "masked\n", stderr = "" },
-                { timedOut = false, exitCode = 1, stdout = "", stderr = "no user bus" },
-            }) do
-                calls = {}
-                clearLaunch()
-                onIpc("launch", nil)
-                complete(1, result)
-                assert(#calls == 1 and states[STATE_KEY].error ~= "")
-            end
-
-            -- Direct migrations fail closed too, and Open app remains usable.
-            calls = {}
-            configuredBinary = "/tmp/wall in ' one/wall-in-one"
-            clearLaunch()
-            onIpc("launch", nil)
-            assert(calls[1].command == quotedBinary .. " --service-startup-prepare")
-            complete(1, { timedOut = false, exitCode = 1, stdout = "", stderr = "choose a library root" })
-            assert(#calls == 1 and states[STATE_KEY].error == "choose a library root")
-            onIpc("open-app", nil)
-            assert(#calls == 2 and calls[2].command == quotedBinary and calls[2].callback == nil)
-
-            calls = {}
-            clearLaunch()
-            onIpc("launch", nil)
-            onIpc("open-app", nil)
-            assert(#calls == 2 and calls[2].command == quotedBinary,
-                "opening configuration waited behind startup preparation")
-            complete(1, { timedOut = false, exitCode = 0, stdout = "", stderr = "" })
-            assert(calls[3].command == quotedRuntime .. " --check-config")
-            complete(3, { timedOut = false, exitCode = 78, stdout = "", stderr = "invalid runtime config" })
-            assert(#calls == 3 and states[STATE_KEY].error == "invalid runtime config",
-                "invalid runtime config launched a detached service")
-        """
-
-        with tempfile.TemporaryDirectory(
-            prefix="wall-in-one-thin-client-"
-        ) as temporary:
-            harness = Path(temporary) / "service_harness.luau"
-            harness.write_text(
-                textwrap.dedent(prefix)
-                + "\n"
-                + read("service.luau")
-                + "\n"
-                + textwrap.dedent(checks),
-                encoding="utf-8",
-            )
-            completed = subprocess.run(
-                [str(runtime), str(harness)],
-                cwd=ROOT,
-                text=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                timeout=15,
-                check=False,
-            )
-        self.assertEqual(completed.returncode, 0, completed.stdout)
+        """)
 
     def run_service_case(self, checks: str) -> None:
         runtime = discover_tool("luau")
         if runtime is None:
             self.skipTest("standalone luau runtime is not discoverable")
-        complete = r"""
-            local function complete(result)
-                assert(type(calls[#calls].callback) == "function")
-                calls[#calls].callback(result)
-            end
-            local healthy = { timedOut=false, exitCode=0, stdout="RUNTIME_STATUS" }
-        """
+        complete = SERVICE_HELPERS
         with tempfile.TemporaryDirectory(prefix="wio-behavior-") as temporary:
             script = Path(temporary) / "case.luau"
-            script.write_text(textwrap.dedent(self.service_prefix()) + read("service.luau")
+            script.write_text(textwrap.dedent(self.service_prefix()) + module_shim() + "\n" + read("service.luau")
                 + textwrap.dedent(complete) + textwrap.dedent(checks))
             result = subprocess.run([str(runtime), str(script)], capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_startup_status_timeouts_preserve_readiness_and_replay_in_both_launch_paths(self) -> None:
+    def test_load_starts_a_stopped_runtime_through_the_right_path(self) -> None:
+        for systemd in (False, True):
+            with self.subTest(systemd=systemd):
+                self.run_service_case(r"""
+                    if SYSTEMD then
+                        configuredBinary = ""
+                        systemctlAvailable = true
+                    end
+                    -- Plugin load found nothing listening: start at once.
+                    complete(down)
+                    if SYSTEMD then
+                        expect("systemctl --user show wall-in-one.service -p LoadState")
+                        complete(unit("inactive"))
+                    end
+                    expect("sh -c ")
+                    expect("wall-in-one-lock-probe")
+                    expect("'/run/user/1000/wall-in-one-runtime.sock.lock'")
+                    expect("'/home/tester/.local/state/wall-in-one/.deployed-upgrade-v1.json.mutation.lock'")
+                    expect("'/home/tester/.local/state/wall-in-one/.legacy-migration-v1.json.mutation.lock'")
+                    complete(free)
+                    assert(published().launching and published().lifecycle == "starting")
+                    if SYSTEMD then
+                        assert(calls[#calls].command == "systemctl --user start wall-in-one.service")
+                        assert(calls[#calls].timeout == 55000)
+                        complete(ok)
+                    else
+                        expect("--service-startup-prepare")
+                        complete(ok)
+                        expect("--check-config")
+                        complete(ok)
+                        assert(calls[#calls - 1].command:find("--wait-for-config", 1, true))
+                    end
+                    expect("ctl status")
+                    assert(calls[#calls].timeout == 6000 and intervals[#intervals] == 250)
+                    complete(healthy)
+                    assert(published().running and published().lifecycle == "running")
+                    assert(intervals[#intervals] == 15000, "readiness restores resting polling")
+                    if SYSTEMD then
+                        assert(count("--service-startup-prepare") == 0, "the unit owns its own preflight")
+                    else
+                        assert(count("systemctl") == 0, "an executable override never touches systemd")
+                    end
+                """.replace("SYSTEMD", "true" if systemd else "false"))
+
+    def test_startup_status_timeouts_keep_waiting_and_replay_once(self) -> None:
         for systemd in (False, True):
             for timeout in (
                 '{timedOut=true, exitCode=-1}',
@@ -676,56 +743,304 @@ class ThinClientContract(unittest.TestCase):
                 with self.subTest(systemd=systemd, timeout=timeout):
                     self.run_service_case(r"""
                         complete(healthy)
-                        SYSTEMD_SETUP
-                        onIpc("next", nil)
-                        complete({timedOut=false, exitCode=3})
-                        if systemctlAvailable then
-                            assert(calls[#calls].command:find("LoadState", 1, true))
-                            complete({timedOut=false, exitCode=0, stdout="loaded"})
-                            assert(calls[#calls].command == "systemctl --user start wall-in-one.service")
-                            complete({timedOut=false, exitCode=0})
-                        else
-                            assert(calls[#calls].command:find("--service-startup-prepare", 1, true))
-                            complete({timedOut=false, exitCode=0})
-                            complete({timedOut=false, exitCode=0})
+                        if SYSTEMD then
+                            configuredBinary = ""
+                            systemctlAvailable = true
                         end
-                        assert(calls[#calls].command:find("ctl status", 1, true))
-                        assert(calls[#calls].timeout >= 6000)
-                        now = 102
+                        onIpc("next", nil)
+                        complete(down)
+                        if SYSTEMD then
+                            complete(unit("failed", "exit-code"))
+                        end
+                        -- An action never jumps the backoff; it waits for it.
+                        assert(published().restartAt == now + 5)
+                        tick(5)
+                        complete(free)
+                        if SYSTEMD then
+                            complete(ok)
+                        else
+                            complete(ok)
+                            complete(ok)
+                        end
+                        expect("ctl status")
+                        now += 2
                         complete(TIMEOUT_RESULT)
-                        assert(states[STATE_KEY].launching, "first timeout cancelled startup")
-                        assert(states[STATE_KEY].error == "")
+                        assert(published().launching, "first timeout cancelled startup")
+                        assert(published().error == "")
                         update()
                         complete(healthy)
-                        assert(states[STATE_KEY].running and not states[STATE_KEY].launching)
-                        assert(calls[#calls].command:find("ctl next", 1, true), "lost pending Next")
-                        complete({timedOut=false, exitCode=0})
+                        assert(published().running and not published().launching)
+                        expect("ctl next")
+                        complete(ok)
                         complete(healthy)
-                        local nextCount = 0
-                        for _, call in ipairs(calls) do
-                            if call.command:find("ctl next", 1, true) then nextCount += 1 end
-                        end
-                        assert(nextCount == 2, "Next must be retried only after confirmed absence")
+                        assert(count("ctl next") == 2, "Next is retried only after confirmed absence")
                         for _, message in ipairs(logs) do
                             assert(not message:find("launch_failed", 1, true))
                         end
-                    """.replace("SYSTEMD_SETUP", 'configuredBinary=""; systemctlAvailable=true' if systemd else "")
-                        .replace("TIMEOUT_RESULT", timeout))
+                    """.replace("SYSTEMD", "true" if systemd else "false").replace("TIMEOUT_RESULT", timeout))
 
-    def test_startup_deadline_and_preflight_retry_still_fail_closed(self) -> None:
+    def test_a_replay_older_than_a_minute_is_dropped(self) -> None:
         self.run_service_case(r"""
-            complete({timedOut=false, exitCode=3})
-            local count = #calls
+            complete(healthy)
+            onIpc("next", nil)
+            complete(down)
+            -- The runtime is under an upgrade lock for two minutes.
+            for _ = 1, 24 do
+                tick(5)
+                if ran("wall-in-one-lock-probe") then complete(guardHeld) end
+                if ran("ctl status") then complete(down) end
+            end
+            assert(published().lifecycle == "updating")
+            tick(5)
+            complete(free)
+            complete(ok)
+            complete(ok)
+            complete(healthy)
+            assert(count("ctl next") == 1, "a two-minute-old Next must not fire")
+        """)
+
+    def test_preflight_failures_never_launch_and_back_off(self) -> None:
+        self.run_service_case(r"""
+            complete(down)
+            complete(free)
+            -- A preflight that must retry: no detached runtime, then backoff.
             complete({timedOut=false, exitCode=75, stderr="migration must retry"})
-            assert(#calls == count and not states[STATE_KEY].launching)
-            assert(states[STATE_KEY].error == "migration must retry")
-            onIpc("launch", nil)
-            complete({timedOut=false, exitCode=0})
-            complete({timedOut=false, exitCode=0})
-            now = 161
+            assert(count("--wait-for-config") == 0)
+            assert(not published().launching and published().lifecycle == "restarting")
+            assert(published().lifecycleDetail == "migration must retry")
+            assert(published().restartAt == now + 15, "second attempt waits 15 s")
+            -- An invalid runtime document (EX_CONFIG) only on the slow cadence.
+            tick(15)
+            complete(free)
+            complete(ok)
+            complete({timedOut=false, exitCode=78, stderr="invalid runtime config"})
+            assert(count("--wait-for-config") == 0, "invalid runtime config launched a detached service")
+            assert(published().lifecycle == "config-error")
+            assert(published().lifecycleDetail == "invalid runtime config")
+            assert(published().restartAt == now + 300)
+            local starts = count("--service-startup-prepare")
+            for _ = 1, 59 do
+                tick(5)
+                if ran("ctl status") then complete(down) end
+            end
+            assert(count("--service-startup-prepare") == starts, "a config error retried early")
+            tick(5)
+            expect("wall-in-one-lock-probe")
+            complete(free)
+            expect("--service-startup-prepare")
+            -- A runtime that never answers fails the startup deadline.
+            complete(ok)
+            complete(ok)
+            now += 61
             complete({timedOut=false, exitCode=75})
-            assert(not states[STATE_KEY].launching)
-            assert(states[STATE_KEY].error == "state.launch_failed")
+            assert(not published().launching and published().lifecycle ~= "running")
+            assert(published().restartAt > now)
+        """)
+
+    def test_unit_states_the_plugin_must_not_start(self) -> None:
+        for reply, lifecycle in (
+            ('{timedOut=false, exitCode=0, stdout="LoadState=masked\\nActiveState=inactive\\n"}', "disabled"),
+            ('{timedOut=false, exitCode=0, stdout="LoadState=not-found\\nActiveState=inactive\\n"}', "not-installed"),
+            ('{timedOut=false, exitCode=0, stdout="LoadState=bad-setting\\n"}', "unit-unavailable"),
+            ('{timedOut=false, exitCode=1, stderr="Failed to connect to bus"}', "unit-unavailable"),
+        ):
+            with self.subTest(lifecycle=lifecycle, reply=reply):
+                self.run_service_case(r"""
+                    configuredBinary = ""
+                    systemctlAvailable = true
+                    complete(down)
+                    complete(REPLY)
+                    assert(published().lifecycle == "LIFECYCLE", published().lifecycle)
+                    assert(published().restartAt == 0, "never a start countdown")
+                    for _ = 1, 70 do
+                        tick(5)
+                        if ran("ctl status") then complete(down) end
+                        if ran("systemctl --user show") then complete(REPLY) end
+                    end
+                    assert(count("systemctl --user start") == 0 and count("--service-startup-prepare") == 0)
+                    assert(count("wall-in-one-lock-probe") == 0)
+                """.replace("REPLY", reply).replace("LIFECYCLE", lifecycle))
+
+    def test_keepalive_backs_off_and_stays_inside_the_start_burst(self) -> None:
+        self.run_service_case(r"""
+            configuredBinary = ""
+            systemctlAvailable = true
+            complete(healthy)
+            -- The runtime dies later; systemd has stopped trying.
+            update()
+            complete(down)
+            complete(unit("failed", "exit-code"))
+            assert(published().lifecycle == "restarting" and published().restartAt == now + 5)
+            assert(intervals[#intervals] == 5000, "the service wakes when the restart is due")
+            local startedAt = {}
+            for _ = 1, 900 do
+                tick(1)
+                if ran("ctl status") and calls[#calls].timeout ~= 6000 then complete(down) end
+                if ran("systemctl --user show") then complete(unit("failed", "exit-code")) end
+                if ran("wall-in-one-lock-probe") then complete(free) end
+                if ran("systemctl --user start") then
+                    table.insert(startedAt, now)
+                    complete({timedOut=false, exitCode=1, stderr="Job for wall-in-one.service failed"})
+                    complete(unit("failed", "exit-code"))
+                end
+            end
+            -- 5 s, then 15 s, 60 s, and every 5 minutes after that.
+            assert(startedAt[2] - startedAt[1] == 15, tostring(startedAt[2] - startedAt[1]))
+            assert(startedAt[3] - startedAt[2] == 60)
+            assert(startedAt[4] - startedAt[3] == 300)
+            for first = 1, #startedAt do
+                local inWindow = 0
+                for _, at in ipairs(startedAt) do
+                    if at >= startedAt[first] and at < startedAt[first] + 60 then inWindow += 1 end
+                end
+                assert(inWindow <= 3, "more than three starts in 60 s")
+            end
+            -- Healthy for two minutes resets the backoff.
+            tick(300)
+            complete(free)
+            complete(ok)
+            complete(healthy)
+            assert(published().lifecycle == "running")
+            for _ = 1, 9 do
+                tick(15)
+                complete(healthy)
+            end
+            update()
+            complete(down)
+            complete(unit("failed", "exit-code"))
+            assert(published().restartAt == now + 5, "the backoff did not reset after a healthy run")
+        """)
+
+    def test_keepalive_defers_to_systemd_and_its_failure_reasons(self) -> None:
+        self.run_service_case(r"""
+            configuredBinary = ""
+            systemctlAvailable = true
+            complete(healthy)
+            -- systemd is restarting it itself: never add a start.
+            update()
+            complete(down)
+            complete(unit("activating", "success", "SubState=auto-restart"))
+            assert(published().lifecycle == "starting" and published().restartAt == 0)
+            tick(2)
+            expect("systemctl --user show")
+            complete(unit("active"))
+            -- The status poll queued behind the inspection runs first.
+            if ran("ctl status") then complete(down) end
+            tick(2)
+            expect("systemctl --user show")
+            -- start-limit-hit: reset-failed and start, only after 5 minutes.
+            complete(unit("failed", "start-limit-hit"))
+            assert(published().lifecycle == "start-limit" and published().restartAt == now + 300)
+            for _ = 1, 59 do
+                tick(5)
+                if ran("ctl status") then complete(down) end
+            end
+            assert(count("systemctl --user start") == 0 and count("reset-failed") == 0)
+            tick(5)
+            complete(free)
+            assert(calls[#calls].command == "systemctl --user reset-failed wall-in-one.service")
+            complete(ok)
+            assert(calls[#calls].command == "systemctl --user start wall-in-one.service")
+            -- The preflight's EX_CONFIG (78) stops the unit; slow cadence only.
+            complete({timedOut=false, exitCode=1, stderr="Job for wall-in-one.service failed"})
+            complete(unit("failed", "exit-code",
+                "ExecStartPre={ path=wall-in-one-service ; argv[]=wall-in-one-service --check-config ; code=exited ; status=78 }"))
+            assert(published().lifecycle == "config-error" and published().restartAt == now + 300)
+            assert(published().lifecycleDetail == "state.config_error")
+            -- The runtime's own exit 78 is the same boundary.
+            local main = unit("failed", "exit-code")
+            main.stdout = string.gsub(main.stdout, "ExecMainStatus=0", "ExecMainStatus=78")
+            cancelSchedule()
+            inspect(false)
+            complete(main)
+            assert(published().lifecycle == "config-error" and published().restartAt == now + 300)
+        """)
+
+    def test_keepalive_never_starts_under_the_apps_upgrade_locks(self) -> None:
+        self.run_service_case(r"""
+            configuredBinary = ""
+            systemctlAvailable = true
+            complete(healthy)
+            -- A user stopped the service and the app's upgrade is running.
+            update()
+            complete(down)
+            complete(unit("inactive"))
+            tick(5)
+            expect("wall-in-one-lock-probe")
+            complete(upgradeHeld)
+            assert(published().lifecycle == "updating")
+            assert(published().lifecycleDetail == "/home/tester/.local/state/wall-in-one/.deployed-upgrade-v1.json.mutation.lock")
+            assert(published().restartAt == now + 5, "an upgrade is checked again shortly, without backoff")
+            for _ = 1, 40 do
+                tick(5)
+                if ran("ctl status") then complete(down) end
+                if ran("wall-in-one-lock-probe") then
+                    complete(if now % 10 == 0 then upgradeHeld else guardHeld)
+                end
+            end
+            assert(count("systemctl --user start") == 0, "started the service under an app lock")
+            assert(published().lifecycle == "updating")
+            -- The upgrade finished: start at once, as the first attempt.
+            tick(5)
+            if ran("ctl status") then complete(down) tick(0) end
+            complete(free)
+            expect("systemctl --user start wall-in-one.service")
+            complete(ok)
+            complete(healthy)
+            assert(published().lifecycle == "running")
+            -- A probe that cannot tell starts at most once per five minutes.
+            update()
+            complete(down)
+            complete(unit("inactive"))
+            -- One recent start: this outage waits 15 s, not 5.
+            assert(published().restartAt == now + 15)
+            tick(15)
+            complete(unknown)
+            assert(published().lifecycleDetail == "state.lock_unknown")
+            assert(published().restartAt > now, "unknown lock state started again within 5 minutes")
+            assert(count("systemctl --user start") == 1)
+            assert(#logs >= 1)
+        """)
+
+    def test_open_app_raises_or_launches_once(self) -> None:
+        self.run_service_case(r"""
+            local quotedBinary = "'/tmp/wall in '\"'\"' one/wall-in-one'"
+            complete(healthy)
+            -- One path for both cases: `ctl open` raises a running app or
+            -- launches it on that page.
+            onIpc("open-app", nil)
+            assert(calls[#calls].command == quotedBinary .. " ctl open 'browse'")
+            assert(calls[#calls].timeout == 15000)
+            local total = #calls
+            onIpc("open-app", { argument = "schedules" })
+            onIpc("open-app", { argument = "playlists" })
+            assert(#calls == total, "a second open while one is in flight")
+            complete({ timedOut=false, exitCode=0, stdout="launch requested for browse", stderr="" })
+            assert(intervals[#intervals] == 1000)
+            tick(3)
+            if ran("ctl status") then complete(healthy) end
+            assert(count("ctl open") == 1, "opened again while the launch settles")
+            tick(6)
+            assert(count("ctl open 'playlists'") == 1 and count("ctl open 'schedules'") == 0,
+                "the last requested page is shown once")
+            answer("ctl open 'playlists'", { timedOut=false, exitCode=0, stdout="opened playlists", stderr="" })
+            answer("ctl status", healthy)
+            -- A failure is reported without marking the runtime stopped.
+            onIpc("open-app", { argument = "settings" })
+            answer("ctl open 'settings'", { timedOut=false, exitCode=1, stdout="", stderr="the settings page is not available" })
+            assert(published().running and published().error == "the settings page is not available")
+        """)
+
+    def test_a_failed_action_keeps_the_runtime_state(self) -> None:
+        self.run_service_case(r"""
+            complete(healthy)
+            onIpc("playlist-use", { argument = "missing" })
+            complete({ timedOut=false, exitCode=1, stdout="", stderr="no such playlist" })
+            assert(published().running and published().error == "no such playlist")
+            assert(#states[MENU_KEY].playlists == 2, "a failed action cleared the menu")
+            update()
+            complete(healthy)
+            assert(published().error == "")
         """)
 
     def test_busy_status_keeps_last_good_menu_but_real_errors_do_not(self) -> None:
@@ -836,6 +1151,162 @@ class ThinClientContract(unittest.TestCase):
             end
         """)
 
+    def test_publish_carries_display_mode_colors_display_and_skipped_count(self) -> None:
+        self.run_service_case(r"""
+            fixtureStatus.display_mode = "independent"
+            fixtureStatus.theme_source = { configured = "eDP-1", effective = "eDP-2", fallback = true }
+            fixtureStatus.taboo_entries = { { durable = true }, { durable = true } }
+            fixtureStatus.taboo_entries_omitted = 3
+            fixtureStatus.output_discovery_error = "no outputs"
+            fixtureStatus.shuffle_source = "manual"
+            fixtureStatus.open_pages = { "library:problems", 7, "" }
+            complete(healthy)
+            local state = states[STATE_KEY]
+            assert(state.displayMode == "independent")
+            assert(state.colorsDisplay == "eDP-2", "the effective colors display wins")
+            assert(state.skippedCount == 5, "listed and omitted skipped wallpapers both count")
+            assert(state.outputError == "no outputs" and state.shuffleSource == "manual")
+            assert(#state.openPages == 1 and state.openPages[1] == "library:problems")
+            -- No palette or color values are published, only which display.
+            for key, value in pairs(state) do
+                assert(not string.find(string.lower(key), "palette", 1, true), key)
+                assert(type(value) ~= "string" or string.match(value, "^#%x%x%x%x%x%x") == nil, key)
+            end
+
+            fixtureStatus.display_mode = "mirrored"
+            fixtureStatus.theme_source = { configured = "eDP-1", fallback = false }
+            update()
+            complete(healthy)
+            assert(states[STATE_KEY].displayMode == "mirrored" and states[STATE_KEY].colorsDisplay == "eDP-1")
+
+            -- An app without these fields publishes neutral values.
+            fixtureStatus.display_mode = nil
+            fixtureStatus.theme_source = nil
+            fixtureStatus.taboo_entries = nil
+            fixtureStatus.taboo_entries_omitted = nil
+            fixtureStatus.open_pages = nil
+            update()
+            complete(healthy)
+            state = states[STATE_KEY]
+            assert(state.displayMode == "" and state.colorsDisplay == "" and state.skippedCount == 0)
+            assert(#state.openPages == 0)
+            update()
+            complete({timedOut=false, exitCode=75})
+            assert(states[STATE_KEY].stale and states[STATE_KEY].skippedCount == 0)
+        """)
+
+    def test_one_display_commands_use_ctl_on(self) -> None:
+        self.run_service_case(r"""
+            local quotedBinary = "'/tmp/wall in '\"'\"' one/wall-in-one'"
+            complete(healthy)
+            watchers[COMMAND_KEY]({ verb = "next", connector = "eDP-1", sequence = 1 })
+            assert(calls[#calls].command == quotedBinary .. " ctl on 'eDP-1' next", calls[#calls].command)
+            complete({timedOut=false, exitCode=0})
+            complete(healthy)
+            -- Connector and argument are quoted independently.
+            watchers[COMMAND_KEY]({ verb = "playlist-use", argument = "Night's set", connector = "HDMI A'1", sequence = 2 })
+            assert(calls[#calls].command == quotedBinary
+                .. " ctl on 'HDMI A'\"'\"'1' playlist-use 'Night'\"'\"'s set'", calls[#calls].command)
+            complete({timedOut=false, exitCode=0})
+            complete(healthy)
+            -- Verbs the app cannot target, and absurd connectors, are dropped.
+            local count = #calls
+            watchers[COMMAND_KEY]({ verb = "status", connector = "eDP-1", sequence = 3 })
+            watchers[COMMAND_KEY]({ verb = "open-app", argument = "settings", connector = "eDP-1", sequence = 4 })
+            watchers[COMMAND_KEY]({ verb = "launch", connector = "eDP-1", sequence = 5 })
+            watchers[COMMAND_KEY]({ verb = "next", connector = string.rep("x", 300), sequence = 6 })
+            assert(#calls == count, "an untargetable command was sent")
+            assert(#logs == 4)
+            -- An empty connector is the plain, all-display verb.
+            watchers[COMMAND_KEY]({ verb = "random", connector = "", sequence = 7 })
+            assert(calls[#calls].command == quotedBinary .. " ctl random")
+            complete({timedOut=false, exitCode=0})
+            complete(healthy)
+            -- A command that finds nothing listening is replayed once on the
+            -- same display after the keep-alive restarts the runtime.
+            watchers[COMMAND_KEY]({ verb = "pause", connector = "eDP-2", sequence = 8 })
+            assert(calls[#calls].command == quotedBinary .. " ctl on 'eDP-2' pause")
+            complete(down)
+            tick(5)
+            complete(free)
+            complete(ok)
+            complete(ok)
+            answer("ctl status", healthy)
+            assert(calls[#calls].command == quotedBinary .. " ctl on 'eDP-2' pause", "replay lost its display")
+        """)
+
+    def test_display_entries_are_normalized_for_presentation(self) -> None:
+        self.run_service_case(r"""
+            noctalia.tr = function(key, subst)
+                if key == "names.pair" then return subst.first .. " and " .. subst.second end
+                if key == "names.more" then return subst.first .. " and " .. subst.count .. " more" end
+                return key
+            end
+            fixtureStatus.display_mode = "independent"
+            fixtureStatus.theme_source = { configured = "eDP-1", effective = "eDP-2" }
+            fixtureStatus.displays = {
+                {
+                    connector = "eDP-1", connected = true, still = "/w/lily-pond-still.png",
+                    playlist_id = "day", playlist = "Day set", route_source = "schedule",
+                    manual_override = false, playback_state = "playing", cycle_enabled = true,
+                },
+                {
+                    connector = "eDP-2", connected = true, still = "/w/rainy.png",
+                    playlist_id = "night", playlist = "Night", route_source = "assignment",
+                    manual_override = true, playback_state = "weird", paused = true,
+                    entry_name = "Rainy window", thumbnail = "/t/rainy.png",
+                    ["until"] = "07:00", next_change_in_s = 90.6, last_error = "boom", renderer_failed = true,
+                },
+                { connector = "HDMI-A-1", connected = false, still = "/w/away.png" },
+            }
+            complete(healthy)
+            local menu = states[MENU_KEY]
+            assert(#menu.displays == 2, "a disconnected display is not shown")
+            assert(menu.displays[1].connector == "eDP-2", "the colors display comes first")
+            local picked, scheduled = menu.displays[1], menu.displays[2]
+            -- Release 2 fields win when present.
+            assert(picked.name == "Rainy window" and picked.image == "/t/rainy.png")
+            assert(picked.untilTime == "07:00" and picked.nextChangeIn == 90)
+            assert(picked.route == "manual" and picked.manual and picked.playbackState == "paused")
+            assert(picked.error == "boom" and picked.rendererFailed)
+            -- Without them: the still's stem minus `-still`, the still, no times.
+            assert(scheduled.name == "lily-pond" and scheduled.image == "/w/lily-pond-still.png")
+            assert(scheduled.untilTime == "" and scheduled.nextChangeIn == nil and scheduled.route == "schedule")
+            assert(states[STATE_KEY].showing == "Rainy window and lily-pond")
+
+            -- A hash-named generated still is no name; an unknown route is
+            -- not guessed to be the schedule.
+            fixtureStatus.displays = {
+                { connector = "eDP-1", still = "/w/video-0123456789abcdef01234567.png", playlist = "Day set", route_source = "later" },
+            }
+            update()
+            complete(healthy)
+            assert(states[MENU_KEY].displays[1].name == "" and states[MENU_KEY].displays[1].route == "")
+            assert(states[STATE_KEY].showing == "Day set", "the bar falls back to the playlist name")
+
+            fixtureStatus.displays = {
+                { connector = "A", still = "/w/one.png" },
+                { connector = "B", still = "/w/two.jpg" },
+                { connector = "C", still = "/w/three.webp" },
+                { connector = "D", still = "/w/one.png" },
+            }
+            update()
+            complete(healthy)
+            assert(states[STATE_KEY].showing == "one and 2 more", states[STATE_KEY].showing)
+
+            -- A runtime that reports no displays still has one summary entry.
+            fixtureStatus.displays = {}
+            fixtureStatus.source = "manual"
+            update()
+            complete(healthy)
+            local only = states[MENU_KEY].displays[1]
+            assert(#states[MENU_KEY].displays == 1 and only.name == "morning" and only.route == "manual")
+            fixtureStatus.source = "mixed"
+            update()
+            complete(healthy)
+            assert(states[MENU_KEY].displays[1].route == "", "mixed is never reported as the schedule")
+        """)
+
     def test_rendered_control_errors_and_battery_restrictions(self) -> None:
         runtime = discover_tool("luau")
         if runtime is None:
@@ -859,11 +1330,18 @@ class ThinClientContract(unittest.TestCase):
                     watch = function(key, callback) watches[key] = callback end,
                 },
                 setUpdateInterval = function(_value) end,
+                fileExists = function(_path) return false end,
+                outputs = function() return {} end,
             }
             local ui = setmetatable({}, { __index = function(_table, _key)
                 return function(properties, children) return { props = properties, children = children } end
             end })
-            local panel = { render = function(value) tree = value end }
+            local panel = {
+                render = function(value) tree = value end,
+                close = function() end,
+                setWantsSecondTicks = function() end,
+                openContextMenu = function() return true end,
+            }
             local barWidget = setmetatable({
                 setTooltip = function(value) tooltipText = value end,
             }, { __index = function() return function() end end })
@@ -878,6 +1356,9 @@ class ThinClientContract(unittest.TestCase):
         """
         panel_checks = r"""
             assert(hasText(tree, "choose a library root"), "panel hid the actionable control failure")
+            -- One card carries it, with its one action; no separate banner.
+            assert(hasText(tree, "panel.life.error") and hasText(tree, "panel.open_app"))
+            assert(not hasText(tree, "panel.transport.pause") and not hasText(tree, "panel.playlists.unavailable"))
             local current = {
                 running = true, playlist = "Day", playbackState = "paused", source = "manual",
                 animationsInhibited = true, animationInhibitionReason = "battery",
@@ -885,21 +1366,21 @@ class ThinClientContract(unittest.TestCase):
             states.wall_in_one_state = current
             watches.wall_in_one_state(current)
             watches.wall_in_one_menu(states.wall_in_one_menu)
-            assert(hasText(tree, "panel.power.on_battery"))
+            assert(hasText(tree, "panel.banner.battery"))
             assert(current.playbackState == "paused", "power presentation changed manual playback")
             current.animationInhibitionReason = "power-unavailable"
             watches.wall_in_one_state(current)
             watches.wall_in_one_menu(states.wall_in_one_menu)
-            assert(hasText(tree, "panel.power.unavailable"))
+            assert(hasText(tree, "panel.banner.power_unknown"))
             current.animationsInhibited = false
             watches.wall_in_one_state(current)
             watches.wall_in_one_menu(states.wall_in_one_menu)
-            assert(not hasText(tree, "panel.power.unavailable"))
+            assert(not hasText(tree, "panel.banner.power_unknown"))
             current.stale = true
             watches.wall_in_one_state(current)
             watches.wall_in_one_menu(states.wall_in_one_menu)
-            assert(hasText(tree, "state.status_unavailable"))
-            assert(hasText(tree, "state.last_known"))
+            assert(hasText(tree, "panel.summary.stale"))
+            assert(hasText(tree, "panel.banner.stale"))
             current.running = false
             states.wall_in_one_state = current
             onOpen(nil)
@@ -912,11 +1393,11 @@ class ThinClientContract(unittest.TestCase):
                 animationsInhibited = true, animationInhibitionReason = "battery",
             }
             watches.wall_in_one_state(current)
-            assert(string.find(tooltipText, "panel.power.on_battery", 1, true))
+            assert(string.find(tooltipText, "panel.banner.battery", 1, true))
             assert(string.find(tooltipText, "widget.paused", 1, true))
             current.animationInhibitionReason = "power-unavailable"
             watches.wall_in_one_state(current)
-            assert(string.find(tooltipText, "panel.power.unavailable", 1, true))
+            assert(string.find(tooltipText, "panel.banner.power_unknown", 1, true))
             current.stale = true
             watches.wall_in_one_state(current)
             assert(string.find(tooltipText, "state.status_unavailable", 1, true))
@@ -925,10 +1406,16 @@ class ThinClientContract(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="wall-in-one-render-") as temporary:
             for entry, checks in (("panel.luau", panel_checks), ("widget.luau", widget_checks)):
                 harness = Path(temporary) / entry
-                harness.write_text(textwrap.dedent(prefix) + read(entry) + textwrap.dedent(checks))
+                harness.write_text(
+                    textwrap.dedent(prefix) + module_shim() + "\n" + read(entry) + textwrap.dedent(checks)
+                )
                 result = subprocess.run([str(runtime), str(harness)], capture_output=True, text=True, timeout=15)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+
+# The fixture matrix runs with this file, which is the entry point the app's
+# companion-plugin-contract check invokes.
+from test_panel_matrix import PanelFixtureMatrix  # noqa: E402,F401
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

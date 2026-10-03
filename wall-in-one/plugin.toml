@@ -1,14 +1,14 @@
 id = "goober/wall-in-one"
 name = "Wall-in-One"
-version = "0.1.3"
-plugin_api = 17
+version = "0.2.0"
+plugin_api = 32
 author = "goober"
 license = "MIT"
 icon = "library-photo"
 description = "Launch and control the Wall-in-One wallpaper app from Noctalia."
 deprecated = false
 tags = ["bar", "panel", "service", "theming", "utility", "video", "wallpaper"]
-dependencies = ["wall-in-one"]
+dependencies = ["wall-in-one", "stat", "awk"]
 
 # Both settings belong to the singleton service: it owns the only process that
 # talks to the app, so a second bar placement must not be able to poll at a
@@ -39,7 +39,7 @@ entry = "service.luau"
 id = "wall-in-one"
 entry = "widget.luau"
 
-  # The widget is deliberately only a way into the playlist menu. Wallpaper
+  # The widget is deliberately only a way into the controls panel. Wallpaper
   # playback policy belongs to the standalone app, not to hidden bar gestures.
   [widget.actions]
   left = "panel-toggle goober/wall-in-one:controls"
@@ -83,11 +83,14 @@ entry = "widget.luau"
   label_key = "settings.colors.stopped"
   default = "on_surface_variant"
 
+# The app's player bar, unfolded: one card per display, the transport, and
+# the playlists. Noctalia panels have a fixed size; this one shows a banner,
+# two display cards, the controls and about four playlists before scrolling.
 [[panel]]
 id = "controls"
 entry = "panel.luau"
-width = 340
-height = 440
+width = 380
+height = 600
 placement = "attached"
 position = "auto"
 open_near_click = true

@@ -1,7 +1,7 @@
 # Noctalia v5 VM tests
 
 These tests boot disposable NixOS QEMU guests against pinned Noctalia tag
-`v5.1.0`. They never launch
+`v5.2.0`. They never launch
 Noctalia in the host Wayland session or read or write the host Noctalia
 configuration.
 
@@ -10,6 +10,7 @@ Run one automated suite from the repository root:
 ```bash
 nix build -L path:.#vm-test
 nix build -L path:.#vm-test-theme
+nix build -L path:.#vm-preview-companion
 ```
 
 Use the explicit `path:.` source while developing: Git-backed flake evaluation
@@ -20,6 +21,7 @@ inside the guest. Once every file is committed, `.#...` is equivalent.
 | --- | --- |
 | `vm-test` | Hydra rendering, actions, hot reload, settings, and native searchable glyph picker |
 | `vm-test-theme` | Live built-in scheme and dark/light transitions in both widgets and their already-open panels |
+| `vm-preview-companion` | Screenshots of the real Wall-in-One panel in ten fixture states, dark and light, against a fake app |
 
 Each suite also exposes an interactive driver by adding `-driver` to its
 package name. For example:
@@ -86,3 +88,45 @@ inside the disposable guest.
 All suites treat Luau runtime errors, undeclared settings, failed hot reloads,
 and missing glyph warnings as failures. Run the relevant target after any
 plugin or harness change; a prior result does not certify the current tree.
+
+## Wall-in-One companion preview
+
+`vm-preview-companion` is a preview, not a gate, so it is a package rather
+than a flake check. It renders the real `goober/wall-in-one:controls` panel
+for each of the 13 fixtures in `wall-in-one/tests/companion_fixtures.py`, in
+dark and light, on headless Sway with two outputs. The pictures are generated
+with ImageMagick at build time. The fixtures are:
+
+- two outputs, stale status, one wallpaper on both displays, separate
+  displays in a mixed state, your pick, battery pause, a skipped wallpaper,
+  and a playback error;
+- for the keep-alive: starting, restarting with backoff, a configuration
+  error, an app upgrade in progress, and a unit that is not installed.
+
+The plugin runs as installed: no executable override, so it takes the
+packaged-unit path. A fake `wall-in-one` answers `ctl status` from the
+current fixture. A fake `systemctl`, first on the shell's PATH, answers
+`--user show`, `--user start` and `--user reset-failed` for
+`wall-in-one.service` from the fixture and logs every call. Anything else is
+refused and recorded as unexpected. For the upgrade fixture the guest holds
+a real `flock` on the app's deployed-upgrade lock, and the plugin reads
+`/proc/locks` as it would on a desktop.
+
+The test asserts these things:
+
+- the shell resolves `systemctl` to the fake;
+- every call was one of the three allowed ones;
+- no healthy fixture caused a start;
+- `restarting` made exactly one start and then backed off;
+- `starting` (systemd busy), `config-error`, `updating` (20 s under the
+  lock) and `not-installed` made none;
+- no direct runtime or preflight ever ran on this path.
+
+Everything runs inside the QEMU guest; the host's user manager, session bus,
+Noctalia configuration and Wall-in-One profile are never reachable.
+
+The output holds `NN-<fixture>-<dark|light>.png`, cropped to the panel. It
+also holds the uncropped screenshots in `full/`, the fakes' `calls.log`,
+`preview.json` (with each fixture's start count) and the session log. The
+pinned host's `plugins lint` must accept the plugin, and the session log must
+be free of Luau errors, unknown UI props and missing glyphs.

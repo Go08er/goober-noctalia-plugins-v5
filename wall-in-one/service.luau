@@ -1,15 +1,17 @@
 --!nonstrict
 -- Singleton, bounded control client for the standalone Wall-in-One app.
 --
--- The app owns the Unix socket and all wallpaper policy. This entry only
--- starts the long-lived service, invokes its short-lived `ctl` client, and
--- publishes compact state for the widget and panel.
+-- The app owns the Unix socket and all wallpaper policy. This entry starts
+-- the long-lived Rust service and keeps it up, invokes the short-lived `ctl`
+-- client, and publishes compact state for the widget and panel.
 
 local STATE_KEY = "wall_in_one_state"
 local MENU_KEY = "wall_in_one_menu"
 local COMMAND_KEY = "wall_in_one_command"
 local READY_KEY = "wall_in_one_ready"
-local PROTOCOL = 3
+-- 4: per-display entries are normalized for presentation, and a command may
+-- name one display connector.
+local PROTOCOL = 4
 local STATUS_VERSION = 2
 -- wall_in_one.control.client.EXIT_NOT_RUNNING
 local EXIT_NOT_RUNNING = 3
@@ -25,8 +27,16 @@ local STARTUP_PREPARE_TIMEOUT_MS = 55000
 local STARTUP_POLL_MS = 250
 local STARTUP_TIMEOUT_SECONDS = 60
 local QUEUE_LIMIT = 8
-local SYSTEMD_LOAD_STATE = "systemctl --user show wall-in-one.service --property=LoadState --value"
-local SYSTEMD_START = "systemctl --user start wall-in-one.service"
+-- The finest wake-up: an app launch settling, or an attempt due now.
+local TICK_MS = 1000
+-- `ctl open` launched the app: further opens wait this long, then the last
+-- requested page is shown once, instead of starting a second process.
+local APP_SETTLE_SECONDS = 8
+local APP_OPEN_TIMEOUT_MS = 15000
+-- A command that found the runtime down is replayed after the next start
+-- only if that start comes this soon; otherwise it is dropped.
+local REPLAY_MAX_AGE_SECONDS = 60
+local EX_CONFIG = 78
 local VERBS = {
     launch = true,
     ["open-app"] = true,
@@ -44,6 +54,22 @@ local VERBS = {
     random = true,
     ["health-sync"] = true,
 }
+-- The app's `ctl on <connector> <verb>` allow-list (client.py
+-- TARGETED_RUNTIME_ARGUMENTS). Anything else is never sent with a connector.
+local TARGETED_VERBS = {
+    ["playlist-use"] = true,
+    ["schedule-follow"] = true,
+    play = true,
+    pause = true,
+    stop = true,
+    toggle = true,
+    shuffle = true,
+    cycle = true,
+    next = true,
+    previous = true,
+    random = true,
+}
+local MAX_CONNECTOR_BYTES = 256
 
 local queue = {}
 local busy = false
@@ -57,7 +83,22 @@ local lastPublished = nil
 local healthKey = ""
 local healthAttemptAt = 0
 local healthWarning = ""
-local invoke, pump, applyInterval, launchDirect, enqueue
+-- Keep-alive. `lifecycle` is what the panel and widget show while the
+-- runtime is not answering; see lib/keepalive.luau for the policy.
+local lifecycle = "checking"
+local lifecycleDetail = ""
+local restartAt = 0
+local scheduledAction = "start"
+local resetFirst = false
+local failures = 0
+local healthySince = 0
+local lastStartAt = 0
+local probeWarned = false
+local directConfigError = false
+local replayQueuedAt = 0
+local nextPollAt = 0
+local appOpen = { inFlight = false, settleUntil = 0, pending = nil, last = nil }
+local invoke, pump, applyInterval, launchDirect, enqueue, inspect, openApp
 
 -- A widget can load before this service does. Clear the handshake so early
 -- clicks queue instead of vanishing.
@@ -111,6 +152,25 @@ local function publish(state)
         stopAnimationsOnBattery = state.stopAnimationsOnBattery == true,
         animationsInhibited = state.animationsInhibited == true,
         animationInhibitionReason = tostring(state.animationInhibitionReason or ""),
+        shuffleSource = tostring(state.shuffleSource or ""),
+        -- "mirrored" or "independent"; empty while nothing is known.
+        displayMode = tostring(state.displayMode or ""),
+        -- The display whose wallpaper drives the desktop colors. Only used to
+        -- order the panel's cards; no color data is published.
+        colorsDisplay = tostring(state.colorsDisplay or ""),
+        -- Wallpapers the runtime skips after a playback problem (taboo).
+        skippedCount = math.max(0, math.floor(tonumber(state.skippedCount) or 0)),
+        outputError = tostring(state.outputError or ""),
+        -- `ctl open` pages a newer app advertises beyond the ones every
+        -- supported app accepts (Release 2 contract; empty today).
+        openPages = if type(state.openPages) == "table" then state.openPages else {},
+        -- Keep-alive state: "running", "checking", "starting", "restarting",
+        -- "updating", "config-error", "start-limit", "not-installed",
+        -- "disabled" or "unit-unavailable". `restartAt` (epoch seconds) is
+        -- the next start attempt, 0 when none is scheduled.
+        lifecycle = lifecycle,
+        lifecycleDetail = lifecycleDetail,
+        restartAt = if scheduledAction == "start" then restartAt else 0,
         runtimeError = tostring(state.runtimeError or ""),
         error = tostring(state.error or ""),
     }
@@ -118,16 +178,20 @@ local function publish(state)
     noctalia.state.set(STATE_KEY, published)
 end
 
-local function publishMenu(snapshot, errorMessage)
+local status = require("./lib/status.luau")
+local keepalive = require("./lib/keepalive.luau")
+local asString = status.asString
+
+local function publishMenu(snapshot, errorMessage, displays)
     menuSequence += 1
     local source = if type(snapshot) == "table" then snapshot else {}
     noctalia.state.set(MENU_KEY, {
         protocol = PROTOCOL,
         sequence = menuSequence,
-        playlists = if type(source.playlists) == "table" then source.playlists else {},
-        schedule = if type(source.schedule) == "table" then source.schedule else {},
-        schedules = if type(source.schedules) == "table" then source.schedules else {},
-        displays = if type(source.displays) == "table" then source.displays else {},
+        -- When the snapshot was read, so a countdown can age between polls.
+        observedAt = os.time(),
+        playlists = status.normalizePlaylists(source),
+        displays = displays or {},
         error = tostring(errorMessage or ""),
     })
 end
@@ -213,11 +277,15 @@ local function publishStatus(line)
     end
 
     local playlist = tostring(snapshot.playlist or "")
+    local displays = status.normalizeDisplays(snapshot)
+    local skipped = (if type(snapshot.taboo_entries) == "table" then #snapshot.taboo_entries else 0)
+        + math.max(0, math.floor(tonumber(snapshot.taboo_entries_omitted) or 0))
     lastLogged = ""
     publish({
         running = true,
         launching = false,
-        showing = playlist,
+        -- The bar's text: what is on screen, not which playlist it came from.
+        showing = status.showingText(displays, playlist),
         playlist = playlist,
         source = tostring(snapshot.source or ""),
         entryId = tostring(snapshot.entry_id or ""),
@@ -236,10 +304,16 @@ local function publishStatus(line)
         stopAnimationsOnBattery = snapshot.stop_animations_on_battery == true,
         animationsInhibited = snapshot.animations_inhibited == true,
         animationInhibitionReason = tostring(snapshot.animation_inhibition_reason or ""),
+        shuffleSource = tostring(snapshot.shuffle_source or ""),
+        displayMode = tostring(snapshot.display_mode or ""),
+        colorsDisplay = status.colorsConnector(snapshot),
+        skippedCount = skipped,
+        outputError = asString(snapshot.output_discovery_error),
+        openPages = status.stringList(snapshot.open_pages),
         runtimeError = tostring(snapshot.last_error or ""),
         error = "",
     })
-    publishMenu(snapshot, "")
+    publishMenu(snapshot, "", displays)
 
     -- The packaged systemd timer owns this hand-off normally. Direct runtime
     -- fallback installations have no timer, so consume only visible
@@ -248,15 +322,22 @@ local function publishStatus(line)
     return true
 end
 
-enqueue = function(verb, argument, allowLaunch)
+enqueue = function(verb, argument, allowLaunch, connector)
     if VERBS[verb] ~= true then
         noctalia.log("wall-in-one: unknown control verb '" .. tostring(verb) .. "'")
+        return
+    end
+    -- A connector turns the verb into `ctl on <connector> <verb>`, which the
+    -- app accepts only for its runtime playback verbs.
+    local target = if type(connector) == "string" then connector else ""
+    if target ~= "" and (TARGETED_VERBS[verb] ~= true or #target > MAX_CONNECTOR_BYTES) then
+        noctalia.log("wall-in-one: control verb '" .. verb .. "' cannot target one display")
         return
     end
     -- Opening the configuration window must work even while startup is
     -- awaiting migration/root selection or a slow user-unit preflight.
     if verb == "open-app" then
-        invoke({ verb = verb, argument = argument, allowLaunch = false })
+        openApp(argument)
         return
     end
     if verb == "status" or verb == "health-sync" then
@@ -272,6 +353,7 @@ enqueue = function(verb, argument, allowLaunch)
     table.insert(queue, {
         verb = verb,
         argument = argument,
+        connector = target,
         allowLaunch = if allowLaunch == nil
             then verb ~= "status" and verb ~= "open-app" and verb ~= "launch"
             else allowLaunch == true,
@@ -284,21 +366,64 @@ local function configuredIntervalMs()
     return seconds * 1000
 end
 
+-- Wake when the next keep-alive attempt is due (never later than the poll
+-- interval), every second while an app launch settles, and at the startup
+-- rate while starting. The panel counts down by itself.
 applyInterval = function()
-    noctalia.setUpdateInterval(if launching then STARTUP_POLL_MS else configuredIntervalMs())
+    local interval = configuredIntervalMs()
+    if launching then
+        interval = STARTUP_POLL_MS
+    else
+        if restartAt > 0 then
+            interval = math.min(interval, math.max(TICK_MS, (restartAt - os.time()) * 1000))
+        end
+        if appOpen.pending ~= nil or appOpen.settleUntil > os.time() then
+            interval = TICK_MS
+        end
+    end
+    noctalia.setUpdateInterval(interval)
+end
+
+-- Republishes the last state with a new keep-alive state.
+local function setLifecycle(name, detail)
+    lifecycle = name
+    lifecycleDetail = tostring(detail or "")
+    publish(table.clone(lastPublished or {}))
+end
+
+local function schedule(action, at, reset)
+    scheduledAction = action
+    restartAt = at
+    resetFirst = reset == true
+    applyInterval()
+end
+
+local function cancelSchedule()
+    restartAt = 0
+    resetFirst = false
+    applyInterval()
+end
+
+-- A failed control action leaves the runtime's state alone: report it, and
+-- let the next status poll replace it.
+local function publishActionError(detail)
+    if detail ~= lastLogged then
+        lastLogged = detail
+        noctalia.log("wall-in-one: " .. detail)
+    end
+    local state = table.clone(lastPublished or {})
+    state.error = detail
+    publish(state)
 end
 
 local function clearLaunch()
     launching = false
     startupDeadline = 0
-    pendingAfterLaunch = nil
     applyInterval()
 end
 
-local function stopLaunch(message)
-    table.clear(queue)
-    clearLaunch()
-    publishStopped(message)
+local function systemdManaged()
+    return configuredOverride() == "" and noctalia.commandExists("systemctl")
 end
 
 -- The standalone Rust runtime is what should be started when there is no user
@@ -318,15 +443,43 @@ local function runtimeBinary(command)
     return nil
 end
 
+-- Plans the next start for a stopped runtime, keeping an attempt that is
+-- already planned for the same reason rather than pushing it back.
+local function planRestart(name, detail, seconds, reset)
+    if restartAt > 0 and scheduledAction == "start" and lifecycle == name then
+        lifecycleDetail = tostring(detail or lifecycleDetail)
+        return
+    end
+    schedule("start", os.time() + seconds, reset)
+    setLifecycle(name, detail)
+end
+
+-- A start that did not produce a running runtime. systemd knows why; a
+-- direct runtime's preflight exit status says so itself.
+local function launchFailed(detail, exitCode)
+    table.clear(queue)
+    clearLaunch()
+    publishStopped("")
+    if systemdManaged() then
+        lifecycleDetail = tostring(detail or "")
+        inspect(false)
+    elseif exitCode == EX_CONFIG then
+        directConfigError = true
+        planRestart("config-error", detail, keepalive.SLOW_SECONDS)
+    else
+        planRestart("restarting", detail, keepalive.delay(failures))
+    end
+end
+
 local function startupStep(command, timeout, nextStep, timeoutKey)
     busy = true
     local accepted = noctalia.runAsync(command, function(result)
         busy = false
         if result.timedOut then
-            stopLaunch(noctalia.tr(timeoutKey or "state.startup_timed_out"))
+            launchFailed(noctalia.tr(timeoutKey or "state.startup_timed_out"), nil)
         elseif result.exitCode ~= 0 then
             local detail = noctalia.string.trim(tostring(result.stderr or ""))
-            stopLaunch(if detail ~= "" then detail else noctalia.tr("state.launch_failed"))
+            launchFailed(if detail ~= "" then detail else noctalia.tr("state.launch_failed"), result.exitCode)
         else
             nextStep(result)
         end
@@ -334,14 +487,17 @@ local function startupStep(command, timeout, nextStep, timeoutKey)
     end, timeout)
     if not accepted then
         busy = false
-        stopLaunch(noctalia.tr("state.failed"))
+        launchFailed(noctalia.tr("state.failed"), nil)
     end
 end
 
 launchDirect = function(command)
     local runtime = runtimeBinary(command)
     if runtime == nil then
-        stopLaunch(noctalia.tr("state.missing_runtime"))
+        clearLaunch()
+        cancelSchedule()
+        publishStopped("")
+        setLifecycle("not-installed", noctalia.tr("state.missing_runtime"))
         return
     end
     -- Match the packaged unit's migration and validation boundary before
@@ -350,7 +506,7 @@ launchDirect = function(command)
     startupStep(shellQuote(command) .. " --service-startup-prepare", STARTUP_PREPARE_TIMEOUT_MS, function()
         startupStep(shellQuote(runtime) .. " --check-config", SYSTEMD_QUERY_TIMEOUT_MS, function()
             if not noctalia.runAsync(shellQuote(runtime) .. " --wait-for-config") then
-                stopLaunch(noctalia.tr("state.failed"))
+                launchFailed(noctalia.tr("state.failed"), nil)
                 return
             end
             startupDeadline = os.time() + STARTUP_TIMEOUT_SECONDS
@@ -359,47 +515,164 @@ launchDirect = function(command)
     end)
 end
 
-local function beginLaunch(replay)
-    if launching then
-        if pendingAfterLaunch == nil and replay ~= nil then
-            pendingAfterLaunch = replay
+local function startNow()
+    local command = binary()
+    if command == nil then
+        cancelSchedule()
+        setLifecycle("not-installed", noctalia.tr("state.missing_binary"))
+        return
+    end
+    failures += 1
+    lastStartAt = os.time()
+    launching = true
+    startupDeadline = os.time() + STARTUP_TIMEOUT_SECONDS
+    applyInterval()
+    lifecycle, lifecycleDetail = "starting", ""
+    publish({ launching = true })
+    if not systemdManaged() then
+        launchDirect(command)
+        return
+    end
+    local function start()
+        startupStep(keepalive.START, STARTUP_PREPARE_TIMEOUT_MS, function()
+            startupDeadline = os.time() + STARTUP_TIMEOUT_SECONDS
+            enqueue("status", nil, false)
+        end, "state.unit_start_timed_out")
+    end
+    if resetFirst then
+        -- start-limit-hit: clear it only on the slow cadence, never in a burst.
+        resetFirst = false
+        startupStep(keepalive.RESET_FAILED, SYSTEMD_QUERY_TIMEOUT_MS, start, "state.unit_query_timed_out")
+    else
+        start()
+    end
+end
+
+-- Never start the runtime while the app holds one of its upgrade or
+-- migration locks; look again shortly instead, without counting a failure.
+local function probeAndStart()
+    local paths = keepalive.lockPaths(noctalia.getenv)
+    local function decide(output)
+        local held = keepalive.heldLock(output, paths)
+        if held then
+            schedule("start", os.time() + keepalive.LOCK_RECHECK_SECONDS, resetFirst)
+            setLifecycle("updating", paths[held])
+            return
+        end
+        if held == nil then
+            -- Unknown is not "free": start at most once per slow interval.
+            if not probeWarned then
+                probeWarned = true
+                noctalia.log("wall-in-one: cannot tell whether an upgrade holds the app's locks")
+            end
+            if lastStartAt > 0 and os.time() - lastStartAt < keepalive.SLOW_SECONDS then
+                schedule("start", lastStartAt + keepalive.SLOW_SECONDS, resetFirst)
+                setLifecycle(lifecycle, noctalia.tr("state.lock_unknown"))
+                return
+            end
+        end
+        startNow()
+    end
+    busy = true
+    local accepted = noctalia.runAsync(keepalive.probeCommand(paths, shellQuote), function(result)
+        busy = false
+        decide(if result.timedOut then "X" else tostring(result.stdout or ""))
+        pump()
+    end, SYSTEMD_QUERY_TIMEOUT_MS)
+    if not accepted then
+        busy = false
+        decide("X")
+    end
+end
+
+local function runScheduled()
+    local action = scheduledAction
+    restartAt = 0
+    applyInterval()
+    if action == "inspect" then
+        inspect(false)
+    else
+        probeAndStart()
+    end
+end
+
+local TERMINAL = { ["not-installed"] = true, disabled = true, ["unit-unavailable"] = true }
+
+-- Decides what a runtime that is not answering needs. `immediate` starts a
+-- stopped runtime now (plugin load, an explicit launch) instead of after the
+-- backoff delay.
+inspect = function(immediate)
+    if binary() == nil then
+        cancelSchedule()
+        setLifecycle("not-installed", noctalia.tr("state.missing_binary"))
+        return
+    end
+    if not systemdManaged() then
+        -- A direct runtime has no supervisor but this plugin.
+        if directConfigError then
+            planRestart("config-error", lifecycleDetail, keepalive.SLOW_SECONDS)
+        else
+            planRestart("restarting", lifecycleDetail, if immediate then 0 else keepalive.delay(failures))
+        end
+        if immediate and restartAt > 0 and restartAt <= os.time() and not busy then
+            runScheduled()
         end
         return
     end
-
-    local command = binary()
-    if command == nil then
-        table.clear(queue)
-        publishStopped(noctalia.tr("state.missing_binary"))
-        return
-    end
-
-    launching = true
-    startupDeadline = os.time() + STARTUP_TIMEOUT_SECONDS
-    pendingAfterLaunch = replay
-    applyInterval()
-    publish({ launching = true })
-
-    -- Only an absent unit permits a direct fallback. A loaded/masked/broken
-    -- unit or an unanswered query may represent an intentional migration or
-    -- administrative boundary; never start a competing detached process.
-    if configuredOverride() == "" and noctalia.commandExists("systemctl") then
-        startupStep(SYSTEMD_LOAD_STATE, SYSTEMD_QUERY_TIMEOUT_MS, function(result)
-            local loadState = noctalia.string.trim(tostring(result.stdout or ""))
-            if loadState == "not-found" then
-                launchDirect(command)
-            elseif loadState == "loaded" then
-                startupStep(SYSTEMD_START, STARTUP_PREPARE_TIMEOUT_MS, function()
-                    startupDeadline = os.time() + STARTUP_TIMEOUT_SECONDS
-                    enqueue("status", nil, false)
-                end, "state.unit_start_timed_out")
+    busy = true
+    local accepted = noctalia.runAsync(keepalive.SHOW, function(result)
+        busy = false
+        if result.timedOut or result.exitCode ~= 0 then
+            local detail = noctalia.string.trim(tostring(result.stderr or ""))
+            setLifecycle("unit-unavailable", if detail ~= "" then detail else noctalia.tr("state.unit_query_timed_out"))
+            schedule("inspect", os.time() + keepalive.SLOW_SECONDS)
+        else
+            local unit = keepalive.parseUnit(result.stdout)
+            local class = keepalive.classify(unit)
+            if TERMINAL[class] then
+                -- Not installed or disabled by the user: say so, never start.
+                -- Look again now and then in case that changes.
+                setLifecycle(class, if class == "unit-unavailable"
+                    then noctalia.tr("state.unit_unavailable", { state = unit.load })
+                    else "")
+                schedule("inspect", os.time() + keepalive.SLOW_SECONDS)
+            elseif class == "busy" then
+                -- systemd is starting it, stopping it, or restarting it itself.
+                setLifecycle("starting", "")
+                schedule("inspect", os.time() + keepalive.BUSY_RECHECK_SECONDS)
+            elseif class == "start-limit" then
+                planRestart("start-limit", "", keepalive.SLOW_SECONDS, true)
+            elseif class == "config-error" then
+                -- RestartPreventExitStatus stops here on purpose. Only the
+                -- unit's preflight, which recompiles the configuration, can
+                -- fix it, so retry it on the slow cadence alone.
+                planRestart("config-error", noctalia.tr("state.config_error"), keepalive.SLOW_SECONDS)
             else
-                stopLaunch(noctalia.tr("state.unit_unavailable", { state = loadState }))
+                planRestart("restarting", lifecycleDetail, if immediate then 0 else keepalive.delay(failures))
             end
-        end, "state.unit_query_timed_out")
-        return
+            if restartAt > 0 and restartAt <= os.time() and scheduledAction == "start" and not busy then
+                runScheduled()
+            end
+        end
+        pump()
+    end, SYSTEMD_QUERY_TIMEOUT_MS)
+    if not accepted then
+        busy = false
+        setLifecycle("unit-unavailable", noctalia.tr("state.failed"))
+        schedule("inspect", os.time() + keepalive.SLOW_SECONDS)
     end
-    launchDirect(command)
+end
+
+local function running()
+    healthySince = if healthySince == 0 then os.time() else healthySince
+    if os.time() - healthySince >= keepalive.HEALTHY_RESET_SECONDS then
+        failures = 0
+    end
+    if lifecycle ~= "running" then
+        cancelSchedule()
+        lifecycle, lifecycleDetail = "running", ""
+        directConfigError = false
+    end
 end
 
 local function finish(job, result)
@@ -418,79 +691,130 @@ local function finish(job, result)
     -- Remove only when the minimum supported app has typed status exit 75.
     local legacyStatusTimeout = result.exitCode == 1
         and string.sub(tostring(result.stderr or ""), 1, #"error: timed out after ") == "error: timed out after "
-    if job.verb == "status" and (result.timedOut or result.exitCode == EXIT_STATUS_UNAVAILABLE or legacyStatusTimeout) then
+    local isStatus = job.verb == "status"
+    if isStatus and (result.timedOut or result.exitCode == EXIT_STATUS_UNAVAILABLE or legacyStatusTimeout) then
         if launching then
             if os.time() >= startupDeadline then
-                stopLaunch(noctalia.tr("state.launch_failed"))
+                launchFailed(noctalia.tr("state.launch_failed"), nil)
             else
                 publish({ launching = true })
             end
         else
             publishUnavailable()
         end
-    elseif result.timedOut then
-        if launching then
-            stopLaunch(noctalia.tr("state.launch_failed"))
-        else
-            publishStopped(noctalia.tr("state.timed_out"))
-        end
-    elseif result.exitCode == EXIT_NOT_RUNNING then
-        if job.verb == "status" and launching then
+    elseif result.exitCode == EXIT_NOT_RUNNING and not result.timedOut then
+        if isStatus and launching then
             if os.time() >= startupDeadline then
-                stopLaunch(noctalia.tr("state.launch_failed"))
+                launchFailed(noctalia.tr("state.launch_failed"), nil)
             else
                 publish({ launching = true })
             end
-        elseif job.verb == "status" and job.allowLaunch then
-            beginLaunch(nil)
-        elseif job.allowLaunch then
-            beginLaunch({ verb = job.verb, argument = job.argument })
+            return
+        end
+        healthySince = 0
+        if not isStatus and job.allowLaunch and pendingAfterLaunch == nil then
+            pendingAfterLaunch = { verb = job.verb, argument = job.argument, connector = job.connector }
+            replayQueuedAt = os.time()
+        end
+        if lifecycle == "running" or lifecycle == "checking" then
+            lifecycle = "restarting"
+        end
+        publishStopped("")
+        -- An attempt already planned stands; only a fresh outage is inspected.
+        if restartAt == 0 or (isStatus and job.allowLaunch) then
+            inspect(isStatus and job.allowLaunch == true)
+        end
+    elseif result.timedOut then
+        if launching then
+            launchFailed(noctalia.tr("state.launch_failed"), nil)
+        elseif isStatus then
+            publishStopped(noctalia.tr("state.timed_out"))
         else
-            publishStopped("")
+            publishActionError(noctalia.tr("state.timed_out"))
         end
     elseif result.exitCode ~= 0 then
         local stderr = noctalia.string.trim(tostring(result.stderr or ""))
         local detail = if stderr ~= "" then stderr else noctalia.tr("state.failed")
         if launching then
-            stopLaunch(detail)
-        else
+            launchFailed(detail, result.exitCode)
+        elseif isStatus then
             publishStopped(detail)
+        else
+            publishActionError(detail)
         end
-    elseif job.verb == "status" then
+    elseif isStatus then
         local replay = pendingAfterLaunch
+        local replayFresh = replay ~= nil and os.time() - replayQueuedAt <= REPLAY_MAX_AGE_SECONDS
+        pendingAfterLaunch = nil
         clearLaunch()
+        running()
         local accepted = publishStatus(noctalia.string.trim(tostring(result.stdout or "")))
-        if accepted and replay ~= nil then
-            enqueue(replay.verb, replay.argument, false)
+        if accepted and replayFresh then
+            enqueue(replay.verb, replay.argument, false, replay.connector)
         end
     else
         enqueue("status", nil, false)
     end
 end
 
+-- `ctl open <page>` raises a running app on that page, or launches it with
+-- --open-page when it is not running: one path, never a second process.
+-- While a launch settles, further requests are held and the last page is
+-- shown once.
+openApp = function(page)
+    local target = if type(page) == "string" and page ~= "" then page else "browse"
+    if appOpen.inFlight or os.time() < appOpen.settleUntil then
+        appOpen.pending = target
+        applyInterval()
+        return
+    end
+    local command = binary()
+    if command == nil then
+        publishActionError(noctalia.tr("state.missing_binary"))
+        return
+    end
+    appOpen.inFlight = true
+    appOpen.last = target
+    local accepted = noctalia.runAsync(shellQuote(command) .. " ctl open " .. shellQuote(target), function(result)
+        appOpen.inFlight = false
+        if string.find(tostring(result.stdout or ""), "launch requested", 1, true) ~= nil then
+            appOpen.settleUntil = os.time() + APP_SETTLE_SECONDS
+        elseif result.timedOut or result.exitCode ~= 0 then
+            local detail = noctalia.string.trim(tostring(result.stderr or ""))
+            publishActionError(if detail ~= "" then detail else noctalia.tr("state.failed"))
+        end
+        applyInterval()
+    end, APP_OPEN_TIMEOUT_MS)
+    if not accepted then
+        appOpen.inFlight = false
+        publishActionError(noctalia.tr("state.failed"))
+    end
+end
+
+local function flushAppOpen()
+    if appOpen.pending == nil or appOpen.inFlight or os.time() < appOpen.settleUntil then
+        return
+    end
+    local page = appOpen.pending
+    appOpen.pending = nil
+    openApp(page)
+end
+
 invoke = function(job)
     if job.verb == "launch" then
-        beginLaunch(nil)
+        -- An explicit request: look now, and start now if it is simply down.
+        if not launching then
+            cancelSchedule()
+            inspect(true)
+        end
         return
     end
 
     local command = binary()
     if command == nil then
         table.clear(queue)
-        publishStopped(noctalia.tr("state.missing_binary"))
-        return
-    end
-
-    if job.verb == "open-app" then
-        local parts = { shellQuote(command) }
-        if job.argument ~= nil and job.argument ~= "" then
-            table.insert(parts, "ctl")
-            table.insert(parts, "open")
-            table.insert(parts, shellQuote(job.argument))
-        end
-        if not noctalia.runAsync(table.concat(parts, " ")) then
-            publishStopped(noctalia.tr("state.failed"))
-        end
+        publishStopped("")
+        setLifecycle("not-installed", noctalia.tr("state.missing_binary"))
         return
     end
 
@@ -499,6 +823,10 @@ invoke = function(job)
         table.insert(parts, "--sync-runtime-health")
     else
         table.insert(parts, "ctl")
+        if job.connector ~= nil and job.connector ~= "" then
+            table.insert(parts, "on")
+            table.insert(parts, shellQuote(job.connector))
+        end
         table.insert(parts, job.verb)
         if job.argument ~= nil and job.argument ~= "" then
             table.insert(parts, shellQuote(job.argument))
@@ -515,8 +843,10 @@ invoke = function(job)
         busy = false
         if job.verb == "health-sync" then
             healthFailure({ stderr = noctalia.tr("state.failed") })
-        else
+        elseif job.verb == "status" then
             publishStopped(noctalia.tr("state.failed"))
+        else
+            publishActionError(noctalia.tr("state.failed"))
         end
     end
 end
@@ -531,12 +861,32 @@ end
 
 function update()
     applyInterval()
+    flushAppOpen()
+    if restartAt > 0 and not launching then
+        local now = os.time()
+        if now >= restartAt and not busy and #queue == 0 then
+            runScheduled()
+        end
+        -- Keep polling at the configured rate meanwhile: systemd may bring
+        -- the runtime back by itself.
+        if now < nextPollAt then
+            return
+        end
+        nextPollAt = now + configuredIntervalMs() // 1000
+    end
     enqueue("status", nil, false)
 end
 
 function onConfigChanged()
     applyInterval()
-    enqueue("status", nil, false)
+    -- A new executable path may install or remove the runtime: look again.
+    if TERMINAL[lifecycle] or lifecycle == "config-error" then
+        cancelSchedule()
+        directConfigError = false
+        enqueue("status", nil, true)
+    else
+        enqueue("status", nil, false)
+    end
 end
 
 function onIpc(event, payload)
@@ -551,14 +901,19 @@ end
 
 noctalia.state.watch(COMMAND_KEY, function(command)
     if type(command) == "table" and type(command.verb) == "string" then
-        enqueue(command.verb, if command.argument ~= nil then tostring(command.argument) else nil)
+        enqueue(
+            command.verb,
+            if command.argument ~= nil then tostring(command.argument) else nil,
+            nil,
+            if type(command.connector) == "string" then command.connector else nil
+        )
     end
 end)
 
 applyInterval()
 publishStopped("")
 noctalia.state.set(READY_KEY, true)
--- First ask the existing socket. Only a genuinely absent service is started;
--- the packaged systemd unit is preferred, with a detached Rust runtime
--- fallback for non-systemd installs.
+-- First ask the existing socket. A runtime that is not answering is started
+-- at once (through the packaged user unit, or directly when an executable
+-- override is set or there is no systemd), then kept up with backoff.
 enqueue("status", nil, true)

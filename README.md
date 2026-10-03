@@ -5,7 +5,7 @@ runtime. Noctalia can import it directly from
 <https://github.com/Go08er/goober-noctalia-plugins-v5>. This tree is
 intentionally separate from the Quickshell-based v4.7 repository.
 
-This repository pins stable Noctalia tag `v5.1.0` for integration tests.
+This repository pins stable Noctalia tag `v5.2.0` for integration tests.
 These plugin builds remain a beta test source rather than a
 stable feed. It is not included in Noctalia's built-in official or community
 catalogs; add it as a custom Git source using one of the methods below.
@@ -15,7 +15,7 @@ catalogs; add it as a custom Git source using one of the methods below.
 | Plugin | Version | Status |
 | --- | --- | --- |
 | `goober/hydra-update-examiner` | `0.4.1` | API 15 minimum, streamlined v5 settings |
-| `goober/wall-in-one` | `0.1.3` | **Pre-alpha, in testing.** API 17 minimum; launcher and thin client for the [Wall-in-One](https://github.com/Go08er/wall-in-one) app, which is also pre-alpha |
+| `goober/wall-in-one` | `0.2.0` | **Pre-alpha, in testing.** API 32 minimum (hosts at API 17–31 get `0.1.3`); launcher and thin client for the [Wall-in-One](https://github.com/Go08er/wall-in-one) app, which is also pre-alpha |
 
 ## Repository layout
 
@@ -46,10 +46,11 @@ tests/vm/
 
 Noctalia v5 discovers Git sources through `catalog.toml`. Each plugin lives in
 a root directory matching the plugin part of its `author/plugin` id. Hydra
-targets API 15. Wall-in-One targets API 17, which starts its singleton service
-when enabled and exposes lifecycle reasons. These are minimum API levels, not
-the test host's version: updating the host does not require dropping support
-for older compatible hosts.
+targets API 15. Wall-in-One targets API 32 (Noctalia 5.2) for Luau modules,
+panel context menus and container tooltips; its `[[plugin.release]]` row in
+`catalog.toml` keeps companion `0.1.3` (API 17) installable on older hosts.
+These are minimum API levels, not the test host's version: updating the host
+does not require dropping support for older compatible hosts.
 
 ## Install from GitHub
 
@@ -73,7 +74,7 @@ goober/wall-in-one
    URL above.
 3. Enable whichever plugins you want after the source finishes loading.
 4. Add their widgets from the bar picker. Wall-in-One's widget opens its
-   compact runtime-controls panel.
+   controls panel: the app's player bar, unfolded.
 
 The source name is only a local handle. `goober-v5` is used throughout this
 README so the CLI and configuration examples agree.
@@ -139,7 +140,7 @@ noctalia msg plugins update goober-v5
 
 Keep `plugins.auto_update = "none"` while testing a known checkout. After you
 choose to track the repository tip, setting it to `"all"` lets Noctalia refresh
-enabled Git sources automatically. These values match the tested Noctalia 5.1
+enabled Git sources automatically. These values match the tested Noctalia 5.2
 host; older betas used `false` and `true`, respectively. To uninstall the plugin
 and remove this custom source:
 
@@ -173,7 +174,7 @@ disable the Git source while developing if you want to avoid that ambiguity.
 
 ### Wall-in-One boundary
 
-Wall-in-One `0.1.3` is a thin client. Every wallpaper capability — library
+Wall-in-One `0.2.0` is a thin client. Every wallpaper capability — library
 scanning, still/video pairing, playlists, providers, palette generation, and
 the video renderer — belongs to the standalone
 [Wall-in-One](https://github.com/Go08er/wall-in-one) GTK4 application. The
@@ -241,12 +242,14 @@ Run the native v5 integration test in a disposable NixOS VM with:
 nix build -L path:.#vm-test
 ```
 
-The VM tests pin stable Noctalia tag `v5.1.0`. They use in-guest sources,
+The VM tests pin stable Noctalia tag `v5.2.0`. They use in-guest sources,
 headless Sway, software rendering, and
 deterministic command fixtures without touching the host Noctalia session or
 configuration. The original `vm-test` retains Hydra's render and glyph-picker
 coverage. The shared `vm-test-theme` checks live theme changes in both plugins'
-widgets and open panels. See `tests/vm/README.md` for details. This companion
+widgets and open panels. `nix build -L path:.#vm-preview-companion` renders the
+Wall-in-One panel in ten fixture states, dark and light, against a fake app.
+See `tests/vm/README.md` for details. This companion
 repository has no standalone Wall-in-One app/runtime VM; the application
 repository's release VM covers the app and runtime with its exact pinned plugin.
 
