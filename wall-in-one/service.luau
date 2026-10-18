@@ -97,6 +97,10 @@ local probeWarned = false
 local directConfigError = false
 local replayQueuedAt = 0
 local nextPollAt = 0
+-- Which kind of app is installed; see lib/install.luau. Looked up at load, on
+-- a settings change and every few minutes, never per poll.
+local install = { kind = "unknown", conflict = false, nix = nil, system = nil }
+local installCheckedAt = 0
 local appOpen = { inFlight = false, settleUntil = 0, pending = nil, last = nil }
 local invoke, pump, applyInterval, launchDirect, enqueue, inspect, openApp
 
@@ -169,6 +173,12 @@ local function publish(state)
         -- "disabled" or "unit-unavailable". `restartAt` (epoch seconds) is
         -- the next start attempt, 0 when none is scheduled.
         lifecycle = lifecycle,
+        -- "nix", "system" or "unknown"; with both installed, "unknown" and
+        -- `installConflict` set, and nothing is started.
+        installKind = install.kind,
+        installConflict = install.conflict,
+        installNix = install.nix or "",
+        installSystem = install.system or "",
         lifecycleDetail = lifecycleDetail,
         restartAt = if scheduledAction == "start" then restartAt else 0,
         runtimeError = tostring(state.runtimeError or ""),
@@ -180,6 +190,7 @@ end
 
 local status = require("./lib/status.luau")
 local keepalive = require("./lib/keepalive.luau")
+local installs = require("./lib/install.luau")
 local asString = status.asString
 
 local function publishMenu(snapshot, errorMessage, displays)
@@ -422,6 +433,50 @@ local function clearLaunch()
     applyInterval()
 end
 
+local function conflictDetail()
+    return noctalia.tr("state.install_conflict", { nix = install.nix or "", system = install.system or "" })
+end
+
+-- Looks for installs again when due (or `force`d), and reacts if the answer
+-- changed. A conflict stops all scheduled starts; its end resumes them.
+local function refreshInstall(force)
+    local now = os.time()
+    local wait = if install.conflict then installs.CONFLICT_RECHECK_SECONDS else installs.RECHECK_SECONDS
+    if not force and installCheckedAt > 0 and now - installCheckedAt < wait then
+        return
+    end
+    installCheckedAt = now
+    local found
+    local override = configuredOverride()
+    if override ~= "" then
+        -- The user chose the executable: no conflict check.
+        found = { kind = installs.classifyPath(noctalia.expandPath(override) or override), conflict = false }
+    else
+        found = installs.detect(noctalia.getenv, noctalia.fileExists)
+    end
+    local changed = found.kind ~= install.kind or found.conflict ~= install.conflict
+        or found.nix ~= install.nix or found.system ~= install.system
+    local wasConflict = install.conflict
+    install = found
+    if not changed then
+        return
+    end
+    if install.conflict then
+        if lifecycle ~= "running" then
+            cancelSchedule()
+            setLifecycle("conflict", conflictDetail())
+        else
+            publish(table.clone(lastPublished or {}))
+        end
+        noctalia.log("wall-in-one: " .. conflictDetail())
+    elseif wasConflict and lifecycle == "conflict" then
+        cancelSchedule()
+        enqueue("status", nil, true)
+    else
+        publish(table.clone(lastPublished or {}))
+    end
+end
+
 local function systemdManaged()
     return configuredOverride() == "" and noctalia.commandExists("systemctl")
 end
@@ -492,6 +547,12 @@ local function startupStep(command, timeout, nextStep, timeoutKey)
 end
 
 launchDirect = function(command)
+    if install.conflict then
+        clearLaunch()
+        cancelSchedule()
+        setLifecycle("conflict", conflictDetail())
+        return
+    end
     local runtime = runtimeBinary(command)
     if runtime == nil then
         clearLaunch()
@@ -516,6 +577,11 @@ launchDirect = function(command)
 end
 
 local function startNow()
+    if install.conflict then
+        cancelSchedule()
+        setLifecycle("conflict", conflictDetail())
+        return
+    end
     local command = binary()
     if command == nil then
         cancelSchedule()
@@ -551,6 +617,11 @@ end
 -- Never start the runtime while the app holds one of its upgrade or
 -- migration locks; look again shortly instead, without counting a failure.
 local function probeAndStart()
+    if install.conflict then
+        cancelSchedule()
+        setLifecycle("conflict", conflictDetail())
+        return
+    end
     local paths = keepalive.lockPaths(noctalia.getenv)
     local function decide(output)
         local held = keepalive.heldLock(output, paths)
@@ -602,6 +673,12 @@ local TERMINAL = { ["not-installed"] = true, disabled = true, ["unit-unavailable
 -- stopped runtime now (plugin load, an explicit launch) instead of after the
 -- backoff delay.
 inspect = function(immediate)
+    if install.conflict then
+        -- Never start or restart with two installs: the user must keep one.
+        cancelSchedule()
+        setLifecycle("conflict", conflictDetail())
+        return
+    end
     if binary() == nil then
         cancelSchedule()
         setLifecycle("not-installed", noctalia.tr("state.missing_binary"))
@@ -763,6 +840,10 @@ end
 -- shown once.
 openApp = function(page)
     local target = if type(page) == "string" and page ~= "" then page else "browse"
+    if install.conflict then
+        publishActionError(conflictDetail())
+        return
+    end
     if appOpen.inFlight or os.time() < appOpen.settleUntil then
         appOpen.pending = target
         applyInterval()
@@ -801,6 +882,14 @@ local function flushAppOpen()
 end
 
 invoke = function(job)
+    -- With two installs, only reading the status is allowed: any other verb
+    -- could start, restart or reconfigure the wrong one.
+    if install.conflict and job.verb ~= "status" then
+        if job.verb ~= "launch" and job.verb ~= "health-sync" then
+            publishActionError(conflictDetail())
+        end
+        return
+    end
     if job.verb == "launch" then
         -- An explicit request: look now, and start now if it is simply down.
         if not launching then
@@ -860,6 +949,7 @@ pump = function()
 end
 
 function update()
+    refreshInstall(false)
     applyInterval()
     flushAppOpen()
     if restartAt > 0 and not launching then
@@ -878,6 +968,7 @@ function update()
 end
 
 function onConfigChanged()
+    refreshInstall(true)
     applyInterval()
     -- A new executable path may install or remove the runtime: look again.
     if TERMINAL[lifecycle] or lifecycle == "config-error" then
@@ -910,6 +1001,7 @@ noctalia.state.watch(COMMAND_KEY, function(command)
     end
 end)
 
+refreshInstall(true)
 applyInterval()
 publishStopped("")
 noctalia.state.set(READY_KEY, true)

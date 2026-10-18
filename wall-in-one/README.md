@@ -154,7 +154,7 @@ click never starts a second process.
 - Noctalia 5.2 or newer (plugin API 32). On an older host, the catalog's
   release row installs companion 0.1.3 (API 17) instead.
 
-Companion **v0.2.1** works with application **v0.1.4** as released. A later
+Companion **v0.3.0** is paired with application **v0.4.0** (Nix or Arch package); it still works with application **v0.1.4**. A later
 app can add the optional status fields listed under
 [Status fields read when present](#status-fields-read-when-present); the
 panel uses them when they appear. Install the app first, complete its normal
@@ -179,11 +179,23 @@ migration/validation preflight before starting a detached runtime. Startup
 errors appear as a banner in the panel; use **Open Wall-in-One** to complete
 configuration if no library is selected.
 
-Install the app first. It is a Nix flake:
+Install the app first. It ships two ways: the Nix flake, and an Arch Linux
+package that installs `/usr/bin/wall-in-one`, `/usr/bin/wall-in-one-service`
+and the user units. Install one of them, not both:
 
 ```console
 $ nix profile install github:Go08er/wall-in-one
 ```
+
+The panel shows which kind it found ("Installed with Nix" or "Installed as a
+system package"). It looks for `wall-in-one` in the Nix profile locations
+(`~/.nix-profile`, `~/.local/state/nix/profile`, `/etc/profiles/per-user/$USER`,
+`/run/current-system/sw`, `/nix/var/nix/profiles/default`) and in `/usr/bin`
+and `/usr/local/bin`; the location decides, as the plugin API cannot resolve
+symlinks. If both a Nix and a system install exist, the companion says so,
+names both paths, and starts or restarts nothing until you remove one; it only
+reads status meanwhile. Setting **Executable** skips this check. The check
+runs at load, on a settings change and every 3 minutes.
 
 Its own README covers `nix run`, using it as a flake input, and what the
 package brings with it (mpvpaper, ffmpeg, and linux-wallpaperengine). If the
@@ -293,7 +305,8 @@ Plugin settings, owned by the singleton service:
 - **Refresh seconds** — how often the service asks the app for its state.
   Default 15, range 5–300. This is the only polling the plugin does.
 - **Executable** (advanced) — full path to `wall-in-one`. Empty means use
-  `PATH`.
+  `PATH`. Setting it skips the check for a Nix and a system install side by
+  side.
 
 Widget settings, per bar placement:
 

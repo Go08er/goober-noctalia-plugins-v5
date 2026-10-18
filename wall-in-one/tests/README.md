@@ -6,7 +6,9 @@ host. No installed wallpaper app, live sockets, or desktop services are used.
 
 Coverage includes direct migration/validation preflight, loaded/masked/absent
 user-unit handling, fatal and slow startup failures, and opening configuration
-while startup is pending. The keep-alive tests cover:
+while startup is pending. Install-kind tests cover Nix only, system only, several Nix links (one kind),
+both kinds (conflict: nothing started, only status sent) and the executable
+override (no check). The keep-alive tests cover:
 - the 5/15/60/300-second backoff and its reset;
 - at most three starts in any minute;
 - deferring to systemd's own restarts;

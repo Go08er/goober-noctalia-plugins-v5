@@ -142,7 +142,7 @@ class ThinClientContract(unittest.TestCase):
         manifest = tomllib.loads(manifest_source)
         self.assertEqual(manifest["id"], "goober/wall-in-one")
         self.assertEqual(manifest["name"], "Wall-in-One")
-        self.assertEqual(manifest["version"], "0.2.1")
+        self.assertEqual(manifest["version"], "0.3.0")
         # Noctalia 5.2's level: modules (22), context menus (28) and
         # container tooltips (32). Older hosts get 0.1.3 from catalog.toml.
         self.assertEqual(manifest["plugin_api"], 32)
@@ -219,6 +219,11 @@ class ThinClientContract(unittest.TestCase):
             "panel.card.starting",
             "panel.life.checking",
             "panel.life.config_error",
+            "panel.life.conflict",
+            "panel.install.nix",
+            "panel.install.system",
+            "panel.summary.conflict",
+            "widget.conflict",
             "panel.life.config_error_detail",
             "panel.life.error",
             "panel.life.disabled",
@@ -479,7 +484,9 @@ class ThinClientContract(unittest.TestCase):
             local configuredBinary = "/tmp/wall in ' one/wall-in-one"
             local configuredRuntime = "/tmp/wall in ' one/wall-in-one-service"
             local systemctlAvailable = false
-            local env = { HOME = "/home/tester", XDG_RUNTIME_DIR = "/run/user/1000" }
+            -- Paths the install detection finds; see run_service_case(files=).
+            local installFiles = {}
+            local env = { HOME = "/home/tester", USER = "tester", XDG_RUNTIME_DIR = "/run/user/1000" }
             local fixtureStatus = {
                 status_version = 2,
                 playlist_id = "day",
@@ -551,7 +558,7 @@ class ThinClientContract(unittest.TestCase):
                 expandPath = function(path) return path end,
                 getenv = function(name) return env[name] end,
                 fileExists = function(path)
-                    return path == configuredBinary or path == configuredRuntime
+                    return path == configuredBinary or path == configuredRuntime or installFiles[path] == true
                 end,
                 commandExists = function(name)
                     if name == "systemctl" then return systemctlAvailable end
@@ -676,14 +683,19 @@ class ThinClientContract(unittest.TestCase):
             fixtureStatus.status_version = 2
         """)
 
-    def run_service_case(self, checks: str) -> None:
+    def run_service_case(
+        self, checks: str, files: tuple[str, ...] = (), packaged: bool = False
+    ) -> None:
         runtime = discover_tool("luau")
         if runtime is None:
             self.skipTest("standalone luau runtime is not discoverable")
         complete = SERVICE_HELPERS
         with tempfile.TemporaryDirectory(prefix="wio-behavior-") as temporary:
             script = Path(temporary) / "case.luau"
-            script.write_text(textwrap.dedent(self.service_prefix()) + module_shim() + "\n" + read("service.luau")
+            # `packaged`: no executable override, with systemctl, as installed.
+            seed = 'configuredBinary = ""\nsystemctlAvailable = true\n' if packaged else ""
+            seed += "".join(f'installFiles["{path}"] = true\n' for path in files)
+            script.write_text(textwrap.dedent(self.service_prefix()) + seed + module_shim() + "\n" + read("service.luau")
                 + textwrap.dedent(complete) + textwrap.dedent(checks))
             result = subprocess.run([str(runtime), str(script)], capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -731,6 +743,95 @@ class ThinClientContract(unittest.TestCase):
                         assert(count("systemctl") == 0, "an executable override never touches systemd")
                     end
                 """.replace("SYSTEMD", "true" if systemd else "false"))
+
+    def test_install_kind_is_detected_and_published(self) -> None:
+        cases = (
+            ("nix", ("/home/tester/.nix-profile/bin/wall-in-one",)),
+            ("nix", ("/etc/profiles/per-user/tester/bin/wall-in-one",)),
+            ("system", ("/usr/bin/wall-in-one",)),
+            ("system", ("/usr/local/bin/wall-in-one",)),
+            # Two profile links are one kind (the same store path): no conflict.
+            (
+                "nix",
+                (
+                    "/home/tester/.nix-profile/bin/wall-in-one",
+                    "/home/tester/.local/state/nix/profile/bin/wall-in-one",
+                    "/run/current-system/sw/bin/wall-in-one",
+                ),
+            ),
+            ("unknown", ()),
+        )
+        for kind, files in cases:
+            with self.subTest(kind=kind, files=files):
+                self.run_service_case(
+                    f"""
+                    assert(published().installKind == "{kind}", tostring(published().installKind))
+                    assert(published().installConflict == false)
+                    -- Behaves as before: the status probe runs, and a stopped
+                    -- runtime is started through the user unit.
+                    expect("ctl status")
+                    complete(down)
+                    expect("systemctl --user show")
+                    assert(published().lifecycle ~= "conflict")
+                    """,
+                    files,
+                    packaged=True,
+                )
+
+    def test_nix_and_system_installs_together_start_nothing(self) -> None:
+        self.run_service_case(
+            r"""
+            assert(published().installConflict == true and published().installKind == "unknown")
+            assert(published().installNix == "/home/tester/.nix-profile/bin/wall-in-one")
+            assert(published().installSystem == "/usr/bin/wall-in-one")
+            assert(published().lifecycle == "conflict")
+            -- Read-only status still goes out and a live runtime still shows.
+            expect("ctl status")
+            complete(healthy)
+            assert(published().running == true and published().installConflict == true)
+            -- Nothing but status is ever sent: not a verb, not the app.
+            local sent = #calls
+            onIpc("next", nil)
+            onIpc("launch", nil)
+            onIpc("open-app", "browse")
+            assert(#calls == sent, "a conflict let a command through")
+            assert(published().error ~= "")
+            -- A stopped runtime is neither started nor restarted, at any delay.
+            onIpc("refresh", nil)
+            complete(down)
+            assert(published().lifecycle == "conflict" and published().restartAt == 0)
+            for _ = 1, 8 do tick(400) end
+            for _, call in ipairs(calls) do
+                assert(not string.find(call.command, "systemctl", 1, true), call.command)
+                assert(not string.find(call.command, "--wait-for-config", 1, true), call.command)
+                assert(not string.find(call.command, "startup-prepare", 1, true), call.command)
+            end
+            -- Removing one install resumes normal handling, starting the unit.
+            installFiles["/usr/bin/wall-in-one"] = nil
+            tick(61)
+            tick(61)
+            local last = #calls
+            if calls[last].callback ~= nil and not calls[last].answered then complete(down) end
+            assert(published().installConflict == false and published().installKind == "nix")
+            assert(count("systemctl --user show") >= 1, "the runtime was not inspected after the conflict ended")
+            """,
+            ("/home/tester/.nix-profile/bin/wall-in-one", "/usr/bin/wall-in-one"),
+            packaged=True,
+        )
+
+    def test_binary_path_override_skips_the_conflict_check(self) -> None:
+        self.run_service_case(
+            r"""
+            assert(published().installConflict == false)
+            assert(published().installKind == "unknown")
+            expect("ctl status")
+            complete(down)
+            expect("wall-in-one-lock-probe")
+            complete(free)
+            expect("--service-startup-prepare")
+            """,
+            ("/home/tester/.nix-profile/bin/wall-in-one", "/usr/bin/wall-in-one"),
+        )
 
     def test_startup_status_timeouts_keep_waiting_and_replay_once(self) -> None:
         for systemd in (False, True):

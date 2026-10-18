@@ -19,7 +19,8 @@
       "review": "Review",
       "skipped_many": "{count} wallpapers are being skipped after playback problems",
       "skipped_one": "1 wallpaper is being skipped after a playback problem",
-      "stale": "Status unavailable, showing the last known state"
+      "stale": "Status unavailable, showing the last known state",
+      "install_conflict": "Wall-in-One is installed with Nix and as a system package. Remove one; actions are off until then."
     },
     "card": {
       "last_stays": "Your last wallpaper stays on screen",
@@ -52,7 +53,8 @@
       "start_limit": "The wallpaper service keeps stopping",
       "unit_unavailable": "The wallpaper service can't be started",
       "updating": "Wall-in-One is updating",
-      "updating_detail": "The service starts again when the update is done."
+      "updating_detail": "The service starts again when the update is done.",
+      "conflict": "Wall-in-One is installed twice"
     },
     "links": {
       "displays": "Displays",
@@ -99,7 +101,8 @@
       "starting": "Starting…",
       "still_only": "Still only · {reason}",
       "unit_unavailable": "Unavailable",
-      "updating": "Updating…"
+      "updating": "Updating…",
+      "conflict": "Two installs"
     },
     "tip": {
       "display": "{display} · {model}",
@@ -118,6 +121,10 @@
       "previous": "Previous wallpaper",
       "resume": "Resume animation",
       "shuffle": "Shuffle the order"
+    },
+    "install": {
+      "nix": "Installed with Nix",
+      "system": "Installed as a system package"
     }
   },
   "reason": {
@@ -130,7 +137,7 @@
   },
   "settings": {
     "binary": {
-      "description": "Full path to the wall-in-one executable. Leave empty to use the one on PATH.",
+      "description": "Full path to the wall-in-one executable. Leave empty to use the one on PATH. Setting it skips the check for a Nix and a system install side by side.",
       "label": "Executable"
     },
     "colors": {
@@ -165,7 +172,8 @@
     "unit_unavailable": "Wall-in-One's user service could not be started (load state: {state}). Check wall-in-one.service or set an explicit executable path.",
     "missing_binary": "wall-in-one was not found. Install it, or set the executable path in the plugin settings.",
     "missing_runtime": "wall-in-one-service was not found. Update the Wall-in-One app package.",
-    "timed_out": "Wall-in-One did not answer its control socket in time."
+    "timed_out": "Wall-in-One did not answer its control socket in time.",
+    "install_conflict": "Wall-in-One is installed with Nix ({nix}) and as a system package ({system}). Keep one and remove the other. Nothing is started until then."
   },
   "widget": {
     "cannot_start": "Can't start",
@@ -183,6 +191,7 @@
     "status_unavailable": "Status unavailable",
     "stopped": "Not running",
     "title": "Wall-in-One",
-    "updating": "Updating…"
+    "updating": "Updating…",
+    "conflict": "Two installs"
   }
 }

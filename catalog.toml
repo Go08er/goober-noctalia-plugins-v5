@@ -16,7 +16,7 @@ dependencies = ["bash", "curl", "jq", "perl", "grep", "awk", "sed", "head", "tr"
 [[plugin]]
 id = "goober/wall-in-one"
 name = "Wall-in-One"
-version = "0.2.1"
+version = "0.3.0"
 author = "goober"
 license = "MIT"
 icon = "library-photo"

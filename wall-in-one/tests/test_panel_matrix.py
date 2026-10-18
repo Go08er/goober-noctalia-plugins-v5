@@ -923,6 +923,37 @@ class PanelFixtureMatrix(unittest.TestCase):
                 if name in WIDGET_CHECKS:
                     self.present("widget.luau", state, menu, WIDGET_CHECKS[name])
 
+    def test_install_kind_line_and_conflict_card(self) -> None:
+        menu = "{ playlists = {}, displays = {}, error = '' }"
+        # Quiet details line for a known kind; nothing for an unknown one.
+        for kind, shown, words in (
+            ("nix", True, "Installed with Nix"),
+            ("system", True, "Installed as a system package"),
+            ("unknown", False, ""),
+        ):
+            state = f"{{ running = true, lifecycle = 'running', installKind = '{kind}', installConflict = false }}"
+            checks = f"""
+            assert(({str(shown).lower()}) == (#all(function(node) return node.props.key == 'install-kind' end) > 0), 'line {kind}')
+            if {str(shown).lower()} then assert(hasText('{words}'), 'text {kind}') end
+            assert(#all(function(node) return node.props.key == 'banner-install-conflict' end) == 0, 'banner')
+            """
+            self.present("panel.luau", state, menu, checks, PANEL_OPEN)
+        # Both installs, runtime down: one error card naming both paths.
+        down = (
+            "{ running = false, lifecycle = 'conflict', installKind = 'unknown', installConflict = true,"
+            " lifecycleDetail = 'both /usr/bin/wall-in-one and ~/.nix-profile' }"
+        )
+        checks = """
+        assert(hasText('Wall-in-One is installed twice') and hasText('Two installs'))
+        assert(anyTextContains('/usr/bin/wall-in-one'))
+        assert(#all(function(node) return node.props.key == 'install-kind' end) == 0)
+        """
+        self.present("panel.luau", down, menu, checks, PANEL_OPEN)
+        # A runtime still answering shows a banner above its normal controls.
+        live = "{ running = true, lifecycle = 'running', installKind = 'unknown', installConflict = true }"
+        checks = "keyed('banner-install-conflict')"
+        self.present("panel.luau", live, menu, checks, PANEL_OPEN)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

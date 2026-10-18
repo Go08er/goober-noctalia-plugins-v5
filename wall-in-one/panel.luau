@@ -194,6 +194,13 @@ local LIFECYCLE = {
         title = "panel.life.start_limit",
         wait = "panel.life.retrying_in",
     },
+    -- Two installs (Nix and a system package): the detail names both paths.
+    conflict = {
+        glyph = "alert-triangle",
+        summary = "panel.summary.conflict",
+        title = "panel.life.conflict",
+        tone = "error",
+    },
     ["not-installed"] = {
         glyph = "package-off",
         summary = "panel.summary.not_installed",
@@ -610,6 +617,18 @@ local function banners()
             action = noctalia.tr("panel.banner.open_app"),
             run = function()
                 openApp("settings:log", nil)
+            end,
+        }))
+    end
+    if field("installConflict") == true then
+        table.insert(result, banner({
+            key = "install-conflict",
+            glyph = "alert-triangle",
+            tone = "error",
+            message = noctalia.tr("panel.banner.install_conflict"),
+            action = noctalia.tr("panel.banner.refresh"),
+            run = function()
+                send("status", nil)
             end,
         }))
     end
@@ -1038,6 +1057,32 @@ local function footer()
     return ui.row({ key = "footer", gap = 2, paddingH = 8, paddingV = 6 }, links)
 end
 
+local INSTALL_TEXT = { nix = "panel.install.nix", system = "panel.install.system" }
+
+-- The kind of install, as a quiet line under the links; nothing when unknown.
+local function installLine()
+    local kind = tostring(field("installKind") or "")
+    if INSTALL_TEXT[kind] == nil then
+        return nil
+    end
+    return ui.label({
+        key = "install-kind",
+        text = noctalia.tr(INSTALL_TEXT[kind]),
+        fontSize = 10,
+        color = "on_surface_variant",
+        paddingH = 12,
+        paddingV = 2,
+    })
+end
+
+local function withInstallLine(nodes)
+    local line = installLine()
+    if line ~= nil then
+        table.insert(nodes, line)
+    end
+    return nodes
+end
+
 -- A visible countdown needs a redraw each second; nothing else does.
 local ticking = false
 local function wantTicks(wanted)
@@ -1069,12 +1114,12 @@ function render()
     if not running() then
         -- Nothing in the transport or the playlists can work: the panel is
         -- the header's status line, the status card and the footer links.
-        panel.render(ui.column({ flexGrow = 1, gap = 0 }, {
+        panel.render(ui.column({ flexGrow = 1, gap = 0 }, withInstallLine({
             header(),
             ui.scroll({ key = "body", flexGrow = 1, gap = 8, paddingH = 10, paddingV = 4 }, body),
             ui.separator({ key = "rule" }),
             footer(),
-        }))
+        })))
         return
     end
     if perDisplay() then
@@ -1095,12 +1140,12 @@ function render()
         table.insert(body, node)
     end
 
-    panel.render(ui.column({ flexGrow = 1, gap = 0 }, {
+    panel.render(ui.column({ flexGrow = 1, gap = 0 }, withInstallLine({
         header(),
         ui.scroll({ key = "body", flexGrow = 1, gap = 8, paddingH = 10, paddingV = 4 }, body),
         ui.separator({ key = "rule" }),
         footer(),
-    }))
+    })))
 end
 
 function update()

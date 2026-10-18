@@ -1,6 +1,6 @@
 id = "goober/wall-in-one"
 name = "Wall-in-One"
-version = "0.2.1"
+version = "0.3.0"
 plugin_api = 32
 author = "goober"
 license = "MIT"

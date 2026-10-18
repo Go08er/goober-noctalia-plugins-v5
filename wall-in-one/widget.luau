@@ -98,6 +98,7 @@ local LIFECYCLE_TEXT = {
     ["config-error"] = "widget.cannot_start",
     ["unit-unavailable"] = "widget.cannot_start",
     ["not-installed"] = "widget.not_installed",
+    conflict = "widget.conflict",
     disabled = "widget.disabled",
 }
 

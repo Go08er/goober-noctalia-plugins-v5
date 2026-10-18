@@ -2,6 +2,31 @@
 
 All notable staging changes will be recorded here.
 
+## 2026-10-18 — Wall-in-One companion 0.3.0
+
+### Wall-in-One companion 0.3.0
+
+Pairs with Wall-in-One 0.4.0, which ships as a Nix package and as an Arch
+Linux package (`/usr/bin/wall-in-one`, `/usr/bin/wall-in-one-service`, user
+units in `/usr/lib/systemd/user/`). Starting and keeping the service up work
+the same for both.
+
+- The companion now tells the two apart and shows which one is installed
+  ("Installed with Nix" or "Installed as a system package") as a quiet line
+  under the panel's footer links. It is also published as `installKind`
+  ("nix", "system" or "unknown"). It looks for `wall-in-one` in the Nix profile
+  locations and in `/usr/bin` and `/usr/local/bin`, only by checking that the
+  files exist. Several Nix profile links count as one Nix install.
+- Both installed on one machine is an error. The panel and the bar say
+  "Wall-in-One is installed twice" and name both paths, and the companion
+  starts and restarts nothing and sends no commands except the read-only
+  status. Remove one install; the companion notices within a minute.
+- The **Executable** setting still overrides detection, and an override skips
+  the check: you chose explicitly.
+- The look-up runs at load, when settings change, and every 3 minutes
+  (every minute during a conflict), never on each poll.
+- The companion does not depend on niri or any compositor.
+
 ## 2026-10-03 — Wall-in-One companion 0.2.1
 
 ### Wall-in-One companion 0.2.1
