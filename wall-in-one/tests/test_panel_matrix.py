@@ -484,12 +484,6 @@ SERVICE_CHECKS: dict[str, str] = {
         assert(state.lifecycle == "updating")
         assert(state.lifecycleDetail == "/home/tester/.local/state/wall-in-one/.deployed-upgrade-v1.json.mutation.lock")
     """,
-    "not-installed": r"""
-        assert(states[STATE_KEY].lifecycle == "not-installed" and states[STATE_KEY].restartAt == 0)
-        for _, call in ipairs(calls) do
-            assert(not string.find(call.command, "wall-in-one-lock-probe", 1, true), "probed an absent unit")
-        end
-    """,
 }
 
 # Per-fixture checks on the rendered panel (after PANEL_OPEN).
@@ -771,12 +765,6 @@ PANEL_CHECKS: dict[str, str] = {
         assert(string.find(keyed("message-updating").props.tooltip, "deployed-upgrade", 1, true),
             "the lock being waited on is shown on hover")
     """,
-    "not-installed": r"""
-        onlyStatusCard("not-installed")
-        assert(hasText("Not installed") and hasText("The wallpaper service isn't installed"))
-        assert(hasText("Install Wall-in-One with its user service, or set the executable in the plugin settings."))
-        assert(ticks[#ticks] ~= true, "nothing to count down to")
-    """,
 }
 
 WIDGET_CHECKS: dict[str, str] = {
@@ -803,9 +791,6 @@ WIDGET_CHECKS: dict[str, str] = {
     "updating": r"""
         assert(barText == "Updating…")
         assert(string.find(barTooltip, "deployed-upgrade", 1, true))
-    """,
-    "not-installed": r"""
-        assert(barText == "Not installed")
     """,
     "stale": r"""
         assert(barText == "Status unavailable")
@@ -957,29 +942,85 @@ class PanelFixtureMatrix(unittest.TestCase):
     def test_reported_install_kind_and_mismatch_notice(self) -> None:
         menu = "{ playlists = {}, displays = {}, error = '' }"
         # A development build has its own wording; the mismatch line is
-        # separate, quiet and never an error banner.
-        for kind, words, mismatch in (
-            ("source", "Development build", False),
-            ("nix", "Installed with Nix", True),
-            ("system", "Installed as a system package", True),
+        # separate, quiet and never an error banner. Each mode says how to restart.
+        for kind, words, mismatch, mode, advice in (
+            ("source", "Development build", False, "unit", ""),
+            ("nix", "Installed with Nix", True, "unit", "systemctl --user restart wall-in-one.service"),
+            ("system", "Installed as a system package", True, "direct", "wall-in-one ctl quit"),
         ):
             state = (
                 f"{{ running = true, lifecycle = 'running', installKind = '{kind}', installKindReported = '{kind}',"
-                f" installConflict = false, installMismatch = {str(mismatch).lower()} }}"
+                f" installConflict = false, installMismatch = {str(mismatch).lower()}, installMode = '{mode}' }}"
             )
             checks = f"""
             assert(hasText('{words}'), 'text {kind}')
             assert(({str(mismatch).lower()}) == (#all(function(node) return node.props.key == 'install-mismatch' end) > 0), 'mismatch {kind}')
-            if {str(mismatch).lower()} then assert(anyTextContains('different install'), 'notice') end
+            if {str(mismatch).lower()} then assert(anyTextContains('{advice}'), 'advice {kind}') end
             assert(#all(function(node) return node.props.key == 'banner-install-conflict' end) == 0, 'banner')
             """
             self.present("panel.luau", state, menu, checks, PANEL_OPEN)
-        # The notice blocks nothing: the transport and playlists stay.
+        # Which install the running one is, in plain words; a unit's file is named.
         state = (
             "{ running = true, lifecycle = 'running', installKind = 'nix', installKindReported = 'nix',"
-            " installConflict = false, installMismatch = true }"
+            " installConflict = false, installMismatch = true, installMode = 'unit',"
+            " installUnitPath = '/usr/lib/systemd/user/wall-in-one.service' }"
         )
-        self.present("panel.luau", state, menu, "assert(#all(function(node) return node.props.key == 'install-mismatch' end) == 1)", PANEL_OPEN)
+        checks = """
+        assert(anyTextContains('from your Nix install') and anyTextContains('the system package install is the one found'))
+        assert(anyTextContains('/usr/lib/systemd/user/wall-in-one.service'), 'unit file')
+        assert(#all(function(node) return node.props.key == 'install-mismatch' end) == 1)
+        """
+        self.present("panel.luau", state, menu, checks, PANEL_OPEN)
+
+    def test_conflict_ui_while_the_service_runs_and_while_starting(self) -> None:
+        menu = "{ playlists = {{ id = 'a', name = 'Alpha', entries = 3 }}, displays = {}, error = '' }"
+        live = (
+            "{ running = true, lifecycle = 'running', installKind = 'nix', installKindReported = 'nix',"
+            " installConflict = true, installNix = '/home/u/.nix-profile/bin/wall-in-one',"
+            " installSystem = '/usr/bin/wall-in-one' }"
+        )
+        # Both paths in the banner; no "Installed with Nix" beside "installed twice";
+        # the controls are off rather than failing with an error.
+        checks = """
+        keyed('banner-install-conflict')
+        assert(anyTextContains('/home/u/.nix-profile/bin/wall-in-one') and anyTextContains('/usr/bin/wall-in-one'),
+            'both paths')
+        assert(not hasText('Installed with Nix'), 'footer line while conflicted')
+        for _, key in ipairs({ 'previous', 'next', 'shuffle', 'cycle', 'more' }) do
+            assert(keyed(key).props.enabled == false, key .. ' enabled under a conflict')
+        end
+        assert(keyed('play').props.enabled == false)
+        assert(keyed('name').props.enabled == false, 'playlist enabled under a conflict')
+        """
+        self.present("panel.luau", live, menu, checks, PANEL_OPEN)
+        # Found mid-start: the conflict card, not "Starting".
+        starting = (
+            "{ running = false, launching = true, lifecycle = 'conflict', installKind = 'unknown',"
+            " installConflict = true, lifecycleDetail = 'both /usr/bin/wall-in-one and ~/.nix-profile' }"
+        )
+        checks = "assert(hasText('Wall-in-One is installed twice'), 'panel shows Starting instead of the conflict')"
+        self.present("panel.luau", starting, menu, checks, PANEL_OPEN)
+        # The bar says so too, while the service answers and while starting.
+        for state in (live, starting):
+            self.present(
+                "widget.luau",
+                state,
+                menu,
+                "assert(barText == 'Two installs', barText)\n"
+                "assert(string.find(barTooltip, 'installed twice', 1, true) or string.find(barTooltip, 'Two installs', 1, true), barTooltip)",
+            )
+
+    def test_not_installed_state_still_renders(self) -> None:
+        # The missing-executable state (an absent unit now means a direct start).
+        menu = "{ playlists = {}, displays = {}, error = '' }"
+        state = "{ running = false, lifecycle = 'not-installed', installKind = 'unknown', installConflict = false }"
+        checks = """
+        onlyStatusCard('not-installed')
+        assert(hasText('Not installed') and hasText("The wallpaper service isn't installed"))
+        assert(ticks[#ticks] ~= true, 'nothing to count down to')
+        """
+        self.present("panel.luau", state, menu, checks, PANEL_OPEN)
+        self.present("widget.luau", state, menu, "assert(barText == 'Not installed')")
 
 
 if __name__ == "__main__":

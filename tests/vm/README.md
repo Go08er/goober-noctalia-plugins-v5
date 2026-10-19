@@ -120,8 +120,8 @@ The test asserts these things:
 - every call was one of the three allowed ones;
 - no healthy fixture caused a start;
 - `restarting` made exactly one start and then backed off;
-- `starting` (systemd busy), `config-error`, `updating` (20 s under the
-  lock) and `not-installed` made none;
+- `starting` (systemd busy), `config-error` and `updating` (20 s under the
+  lock) made none;
 - no direct runtime or preflight ever ran on this path.
 
 Everything runs inside the QEMU guest; the host's user manager, session bus,

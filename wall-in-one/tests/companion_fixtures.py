@@ -397,13 +397,6 @@ FIXTURES: dict[str, dict[str, Any]] = {
         "lock": "deployed-upgrade",
         "settle": {"lifecycle": "updating", "starts": 0},
     },
-    "not-installed": {
-        "title": "No user unit: not installed, never started",
-        "exit": 3,
-        "stderr": "error: Wall-in-One is not running",
-        "unit": unit("inactive", load="not-found"),
-        "settle": {"lifecycle": "not-installed", "starts": 0},
-    },
 }
 
 

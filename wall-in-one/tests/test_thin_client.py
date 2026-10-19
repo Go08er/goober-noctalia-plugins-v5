@@ -223,7 +223,11 @@ class ThinClientContract(unittest.TestCase):
             "panel.install.nix",
             "panel.install.system",
             "panel.install.source",
-            "panel.install.mismatch",
+            "panel.install.mismatch_unit",
+            "panel.install.mismatch_direct",
+            "panel.install.kind_nix",
+            "panel.install.kind_system",
+            "panel.install.unit_path",
             "panel.summary.conflict",
             "widget.conflict",
             "panel.life.config_error_detail",
@@ -686,7 +690,7 @@ class ThinClientContract(unittest.TestCase):
         """)
 
     def run_service_case(
-        self, checks: str, files: tuple[str, ...] = (), packaged: bool = False
+        self, checks: str, files: tuple[str, ...] = (), packaged: bool = False, seed: str = ""
     ) -> None:
         runtime = discover_tool("luau")
         if runtime is None:
@@ -695,9 +699,9 @@ class ThinClientContract(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="wio-behavior-") as temporary:
             script = Path(temporary) / "case.luau"
             # `packaged`: no executable override, with systemctl, as installed.
-            seed = 'configuredBinary = ""\nsystemctlAvailable = true\n' if packaged else ""
-            seed += "".join(f'installFiles["{path}"] = true\n' for path in files)
-            script.write_text(textwrap.dedent(self.service_prefix()) + seed + module_shim() + "\n" + read("service.luau")
+            seed_lines = 'configuredBinary = ""\nsystemctlAvailable = true\n' if packaged else ""
+            seed_lines += "".join(f'installFiles["{path}"] = true\n' for path in files) + seed
+            script.write_text(textwrap.dedent(self.service_prefix()) + seed_lines + module_shim() + "\n" + read("service.luau")
                 + textwrap.dedent(complete) + textwrap.dedent(checks))
             result = subprocess.run([str(runtime), str(script)], capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -751,7 +755,8 @@ class ThinClientContract(unittest.TestCase):
             ("nix", ("/home/tester/.nix-profile/bin/wall-in-one",)),
             ("nix", ("/etc/profiles/per-user/tester/bin/wall-in-one",)),
             ("system", ("/usr/bin/wall-in-one",)),
-            ("system", ("/usr/local/bin/wall-in-one",)),
+            # Not a distribution location: a hand-made link or a source install.
+            ("unknown", ("/usr/local/bin/wall-in-one",)),
             # Two profile links are one kind (the same store path): no conflict.
             (
                 "nix",
@@ -902,6 +907,339 @@ class ThinClientContract(unittest.TestCase):
             packaged=True,
         )
 
+    # ---- companion 0.3.0 review fixes ----
+
+    NIX_BIN = "/home/tester/.nix-profile/bin/wall-in-one"
+    SYSTEM_BIN = "/usr/bin/wall-in-one"
+    NOT_FOUND = '{timedOut=false, exitCode=0, stdout="LoadState=not-found\\nActiveState=inactive\\n"}'
+    # Answers whatever call is pending the way a stopped service with UNIT would.
+    DRIVE = r"""
+        local function drive(reply, steps)
+            for _ = 1, steps do
+                tick(5)
+                local call = calls[#calls]
+                if call.callback ~= nil and not call.answered then
+                    if ran("ctl status") then complete(down)
+                    elseif ran("systemctl --user show") then complete(reply)
+                    elseif ran("wall-in-one-lock-probe") then complete(free)
+                    elseif ran("--service-startup-prepare") or ran("--check-config")
+                        or ran("systemctl --user start") or ran("reset-failed") then complete(ok) end
+                end
+            end
+        end
+    """
+
+    def test_no_user_unit_falls_back_to_a_direct_start(self) -> None:
+        self.run_service_case(
+            self.DRIVE + r"""
+            local notFound = REPLY
+            assert(published().installKind == "nix")
+            expect("ctl status")
+            complete(down)
+            expect("systemctl --user show")
+            complete(notFound)
+            drive(notFound, 70)
+            assert(count("--service-startup-prepare") >= 1,
+                "no unit exists and nothing was started directly; lifecycle=" .. published().lifecycle)
+            assert(count("--check-config") >= 1)
+            assert(count("systemctl --user start") == 0 and count("reset-failed") == 0)
+            assert(published().installMode == "direct")
+            """.replace("REPLY", self.NOT_FOUND),
+            (self.NIX_BIN,),
+            packaged=True,
+        )
+
+    def test_a_unit_that_appears_later_is_used_the_next_time_a_start_is_needed(self) -> None:
+        self.run_service_case(
+            self.DRIVE + r"""
+            local notFound = REPLY
+            expect("ctl status")
+            complete(down)
+            complete(notFound)
+            drive(notFound, 30)
+            assert(count("--service-startup-prepare") >= 1)
+            -- The directly started runtime answers. The unit now exists, but is
+            -- neither looked at nor started while it runs.
+            local shows = count("systemctl --user show")
+            tick(1)
+            if ran("ctl status") and not calls[#calls].answered then complete(healthy) end
+            for _ = 1, 3 do
+                tick(400)
+                if ran("ctl status") and not calls[#calls].answered then complete(healthy) end
+            end
+            assert(published().running == true and published().installMode == "direct")
+            assert(count("systemctl --user show") == shows, "a running runtime was inspected")
+            assert(count("systemctl --user start") == 0, "the unit was started over a running runtime")
+            -- It dies later: now the unit is seen and used.
+            onIpc("refresh", nil)
+            complete(down)
+            expect("systemctl --user show")
+            complete(unit("failed", "exit-code"))
+            assert(published().installMode == "unit")
+            drive(unit("failed", "exit-code"), 30)
+            assert(count("systemctl --user start") >= 1, "the unit was not used once it existed")
+            """.replace("REPLY", self.NOT_FOUND),
+            (self.NIX_BIN,),
+            packaged=True,
+        )
+
+    def test_masked_and_bad_unit_stay_terminal_even_with_a_binary(self) -> None:
+        for reply, lifecycle in (
+            ('{timedOut=false, exitCode=0, stdout="LoadState=masked\\nActiveState=inactive\\n"}', "disabled"),
+            ('{timedOut=false, exitCode=0, stdout="LoadState=bad-setting\\n"}', "unit-unavailable"),
+        ):
+            with self.subTest(lifecycle=lifecycle):
+                self.run_service_case(
+                    self.DRIVE + r"""
+                    expect("ctl status")
+                    complete(down)
+                    complete(REPLY)
+                    drive(REPLY, 70)
+                    assert(published().lifecycle == "LIFECYCLE", published().lifecycle)
+                    assert(count("--service-startup-prepare") == 0 and count("systemctl --user start") == 0)
+                    """.replace("REPLY", reply).replace("LIFECYCLE", lifecycle),
+                    (self.NIX_BIN,),
+                    packaged=True,
+                )
+
+    def test_direct_start_is_pinned_to_the_install_found(self) -> None:
+        # Only the Nix install is found; a stray /usr/bin/wall-in-one-service
+        # must not be what a direct start runs.
+        self.run_service_case(
+            r"""
+            expect("ctl status")
+            complete(down)
+            expect("wall-in-one-lock-probe")
+            complete(free)
+            expect("--service-startup-prepare")
+            assert(string.find(calls[#calls].command, "'/home/tester/.nix-profile/bin/wall-in-one' --service-startup-prepare", 1, true),
+                calls[#calls].command)
+            complete(ok)
+            expect("'/home/tester/.nix-profile/bin/wall-in-one-service' --check-config")
+            """,
+            (self.NIX_BIN, "/home/tester/.nix-profile/bin/wall-in-one-service", "/usr/bin/wall-in-one-service"),
+            seed='systemctlAvailable = false\n',
+            packaged=True,
+        )
+
+    def test_conflict_found_mid_start_stops_every_chained_step(self) -> None:
+        both = (self.NIX_BIN,)
+        # 1. The periodic recheck finds it while the preflight runs.
+        self.run_service_case(
+            r"""
+            complete(healthy)
+            tick(170)
+            expect("ctl status")
+            complete(down)
+            assert(published().lifecycle == "restarting")
+            tick(5)
+            expect("wall-in-one-lock-probe")
+            complete(free)
+            expect("--service-startup-prepare")
+            installFiles["/usr/bin/wall-in-one"] = true
+            tick(5)
+            assert(published().installConflict == true and published().lifecycle == "conflict", published().lifecycle)
+            assert(published().launching == false, "Starting... stayed on")
+            assert(intervals[#intervals] ~= 250, "fast polling stayed on")
+            answer("--service-startup-prepare", ok)
+            if ran("--check-config") then complete(ok) end
+            assert(count("--wait-for-config") == 0, "the runtime was started under a conflict")
+            assert(published().lifecycle == "conflict")
+            """,
+            both,
+            seed='systemctlAvailable = false\n',
+            packaged=True,
+        )
+        # 2. A settings change finds it between the preflight and the config check.
+        self.run_service_case(
+            r"""
+            expect("ctl status")
+            complete(down)
+            expect("wall-in-one-lock-probe")
+            complete(free)
+            expect("--service-startup-prepare")
+            answer("--service-startup-prepare", ok)
+            expect("--check-config")
+            installFiles["/usr/bin/wall-in-one"] = true
+            onConfigChanged()
+            assert(published().installConflict == true and published().launching == false)
+            answer("--check-config", ok)
+            assert(count("--wait-for-config") == 0, "the runtime was started under a conflict")
+            """,
+            both,
+            seed='systemctlAvailable = false\n',
+            packaged=True,
+        )
+        # 3. The unit's reset-failed then start chain.
+        self.run_service_case(
+            r"""
+            expect("ctl status")
+            complete(down)
+            expect("systemctl --user show")
+            complete(unit("failed", "start-limit-hit"))
+            assert(published().lifecycle == "start-limit", published().lifecycle)
+            tick(300)
+            if ran("ctl status") then complete(down) end
+            if ran("systemctl --user show") then complete(unit("failed", "start-limit-hit")) end
+            expect("wall-in-one-lock-probe")
+            complete(free)
+            expect("systemctl --user reset-failed")
+            installFiles["/usr/bin/wall-in-one"] = true
+            onConfigChanged()
+            assert(published().installConflict == true)
+            answer("systemctl --user reset-failed", ok)
+            assert(count("systemctl --user start") == 0, "the unit was started under a conflict")
+            assert(published().lifecycle == "conflict" and published().launching == false)
+            """,
+            both,
+            packaged=True,
+        )
+
+    def test_usr_local_bin_is_not_a_system_package(self) -> None:
+        # A hand-made link into a Nix profile or a source install: no conflict.
+        self.run_service_case(
+            r"""
+            assert(published().installConflict == false,
+                "false conflict: " .. published().installNix .. " " .. published().installSystem)
+            assert(published().installKind == "nix")
+            """,
+            (self.NIX_BIN, "/usr/local/bin/wall-in-one"),
+            packaged=True,
+        )
+        installs = read("lib/install.luau")
+        self.assertNotIn('"/usr/local/bin/wall-in-one"', installs.split("M.SYSTEM")[1].split("}")[0])
+
+    def test_executable_override_starts_directly_and_says_so(self) -> None:
+        # The documented way out of a conflict means a direct start; the
+        # settings text and the conflict text must tell the user to turn the
+        # user unit off.
+        self.run_service_case(
+            r"""
+            complete(down)
+            configuredBinary = "/home/tester/.nix-profile/bin/wall-in-one"
+            onConfigChanged()
+            complete(down)
+            assert(published().installConflict == false and published().installMode == "direct")
+            if ran("wall-in-one-lock-probe") then complete(free) end
+            assert(count("systemctl --user") == 0, "the override still used the user unit")
+            """,
+            (self.NIX_BIN, self.SYSTEM_BIN),
+            packaged=True,
+        )
+        text = json.loads(read("translations/en.json"))
+        for words in (text["settings"]["binary"]["description"], text["state"]["install_conflict"]):
+            self.assertIn("directly", words)
+            self.assertIn("user unit", words)
+        self.assertIn("Executable", text["panel"]["banner"]["install_conflict"])
+        self.assertIn("Executable", text["state"]["install_conflict"])
+
+    def test_banner_refresh_rechecks_the_installs_at_once(self) -> None:
+        self.run_service_case(
+            r"""
+            complete(healthy)
+            assert(published().installConflict == true)
+            installFiles["/usr/bin/wall-in-one"] = nil
+            -- Another status (the panel opening) does not look again...
+            tick(1)
+            if ran("ctl status") and not calls[#calls].answered then complete(healthy) end
+            assert(published().installConflict == true)
+            -- ...but Refresh does, by either route.
+            noctalia.state.set(COMMAND_KEY, { verb = "status" })
+            if ran("ctl status") and not calls[#calls].answered then complete(healthy) end
+            assert(published().installConflict == false, "Refresh did not recheck the installs")
+            installFiles["/usr/bin/wall-in-one"] = true
+            tick(181)
+            if ran("ctl status") and not calls[#calls].answered then complete(healthy) end
+            assert(published().installConflict == true)
+            installFiles["/usr/bin/wall-in-one"] = nil
+            onIpc("refresh", nil)
+            assert(published().installConflict == false, "onIpc refresh did not recheck the installs")
+            """,
+            (self.NIX_BIN, self.SYSTEM_BIN),
+            packaged=True,
+        )
+
+    def test_mismatch_publishes_the_mode_and_the_unit_file(self) -> None:
+        # Service reports "system", only the Nix install is found.
+        for systemd, mode in ((True, "unit"), (False, "direct")):
+            with self.subTest(mode=mode):
+                self.run_service_case(
+                    r"""
+                    fixtureStatus.install_kind = "system"
+                    complete(healthy)
+                    assert(published().installMismatch == true)
+                    assert(published().installMode == "MODE", tostring(published().installMode))
+                    """.replace("MODE", mode),
+                    (self.NIX_BIN,),
+                    packaged=True,
+                    seed=f"systemctlAvailable = {str(systemd).lower()}\n",
+                )
+        # The loaded unit's file is published, so a unit pointing at the other
+        # install is visible.
+        self.run_service_case(
+            r"""
+            expect("ctl status")
+            complete(down)
+            expect("FragmentPath")
+            complete({ timedOut=false, exitCode=0,
+                stdout="LoadState=loaded\nActiveState=inactive\nSubState=dead\nResult=success\n"
+                    .. "FragmentPath=/usr/lib/systemd/user/wall-in-one.service\n" })
+            assert(published().installUnitPath == "/usr/lib/systemd/user/wall-in-one.service")
+            """,
+            (self.NIX_BIN,),
+            packaged=True,
+        )
+
+    def test_conflict_never_publishes_restarting(self) -> None:
+        self.run_service_case(
+            r"""
+            local seen = {}
+            watchers[STATE_KEY] = function(value) table.insert(seen, value.lifecycle) end
+            complete(healthy)
+            assert(published().lifecycle == "running" and published().installConflict == true)
+            onIpc("refresh", nil)
+            complete(down)
+            assert(published().lifecycle == "conflict")
+            for _, name in ipairs(seen) do
+                assert(name ~= "restarting", "published lifecycle sequence: " .. table.concat(seen, ","))
+            end
+            """,
+            (self.NIX_BIN, self.SYSTEM_BIN),
+            packaged=True,
+        )
+
+    def test_a_dropped_launch_under_a_conflict_says_so(self) -> None:
+        self.run_service_case(
+            r"""
+            complete(healthy)
+            local sent = #calls
+            onIpc("launch", nil)
+            assert(#calls == sent)
+            assert(published().error ~= "", "a dropped launch was silent")
+            """,
+            (self.NIX_BIN, self.SYSTEM_BIN),
+            packaged=True,
+        )
+
+    def test_user_unset_falls_back_to_logname_for_the_per_user_profile(self) -> None:
+        self.run_service_case(
+            r"""
+            assert(published().installKind == "nix", "installKind=" .. published().installKind)
+            """,
+            ("/etc/profiles/per-user/tester/bin/wall-in-one",),
+            packaged=True,
+            seed='env.USER = nil\nenv.LOGNAME = "tester"\n',
+        )
+        # A slash in the name is still refused.
+        self.run_service_case(
+            r"""
+            assert(published().installKind == "unknown")
+            """,
+            ("/etc/profiles/per-user/../tester/bin/wall-in-one",),
+            packaged=True,
+            seed='env.USER = "../tester"\n',
+        )
+
     def test_binary_path_override_skips_the_conflict_check(self) -> None:
         self.run_service_case(
             r"""
@@ -1024,7 +1362,6 @@ class ThinClientContract(unittest.TestCase):
     def test_unit_states_the_plugin_must_not_start(self) -> None:
         for reply, lifecycle in (
             ('{timedOut=false, exitCode=0, stdout="LoadState=masked\\nActiveState=inactive\\n"}', "disabled"),
-            ('{timedOut=false, exitCode=0, stdout="LoadState=not-found\\nActiveState=inactive\\n"}', "not-installed"),
             ('{timedOut=false, exitCode=0, stdout="LoadState=bad-setting\\n"}', "unit-unavailable"),
             ('{timedOut=false, exitCode=1, stderr="Failed to connect to bus"}', "unit-unavailable"),
         ):

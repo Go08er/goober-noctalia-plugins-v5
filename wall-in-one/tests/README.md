@@ -6,11 +6,15 @@ host. No installed wallpaper app, live sockets, or desktop services are used.
 
 Coverage includes direct migration/validation preflight, loaded/masked/absent
 user-unit handling, fatal and slow startup failures, and opening configuration
-while startup is pending. Install-kind tests cover Nix only, system only, several Nix links (one kind),
-both kinds (conflict: nothing started, only status sent) and the executable
-override (no check). A reported `install_kind` is covered for display, a 0.3 reply
-without it, an unknown value, `source`, the conflict still blocking, and the
-mismatch notice. The keep-alive tests cover:
+while startup is pending. Install-kind tests cover Nix only, system only,
+several Nix links (one kind), `/usr/local/bin` (not a system package), both
+kinds (conflict: nothing started, only status sent, also when found mid-start
+or when the service reports a kind), the executable override (no check, direct
+start), a Refresh recheck, `LOGNAME` for an unset `USER`, and a direct start
+pinned to the install found. A reported `install_kind` is covered for
+display, a 0.3 reply without it, an unknown value, `source`, and the mismatch
+notice with its restart advice. A missing user unit starts the service
+directly; masked and bad units stay off. The keep-alive tests cover:
 - the 5/15/60/300-second backoff and its reset;
 - at most three starts in any minute;
 - deferring to systemd's own restarts;
