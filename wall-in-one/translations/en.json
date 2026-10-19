@@ -124,7 +124,9 @@
     },
     "install": {
       "nix": "Installed with Nix",
-      "system": "Installed as a system package"
+      "system": "Installed as a system package",
+      "source": "Development build",
+      "mismatch": "The running service is from a different install than the one found. Restart it to use the installed one."
     }
   },
   "reason": {

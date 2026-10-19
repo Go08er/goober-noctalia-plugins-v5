@@ -1057,7 +1057,11 @@ local function footer()
     return ui.row({ key = "footer", gap = 2, paddingH = 8, paddingV = 6 }, links)
 end
 
-local INSTALL_TEXT = { nix = "panel.install.nix", system = "panel.install.system" }
+local INSTALL_TEXT = {
+    nix = "panel.install.nix",
+    system = "panel.install.system",
+    source = "panel.install.source",
+}
 
 -- The kind of install, as a quiet line under the links; nothing when unknown.
 local function installLine()
@@ -1075,10 +1079,31 @@ local function installLine()
     })
 end
 
+-- Non-blocking: the running service is from another install than the one on
+-- disk. Nothing is disabled; restarting it clears the line.
+local function mismatchLine()
+    if field("installMismatch") ~= true then
+        return nil
+    end
+    return ui.label({
+        key = "install-mismatch",
+        text = noctalia.tr("panel.install.mismatch"),
+        fontSize = 10,
+        color = "on_surface_variant",
+        maxLines = 3,
+        paddingH = 12,
+        paddingV = 2,
+    })
+end
+
 local function withInstallLine(nodes)
     local line = installLine()
     if line ~= nil then
         table.insert(nodes, line)
+    end
+    local mismatch = mismatchLine()
+    if mismatch ~= nil then
+        table.insert(nodes, mismatch)
     end
     return nodes
 end

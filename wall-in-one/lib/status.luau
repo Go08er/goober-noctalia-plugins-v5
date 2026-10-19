@@ -179,7 +179,17 @@ local function showingText(displays, fallback)
     return noctalia.tr("names.more", { first = names[1], count = #names - 1 })
 end
 
+-- The install kind the running service reports for its own build. Anything
+-- but the three known values (including a 0.3 service's missing key) means
+-- "not reported", an empty string.
+local INSTALL_KINDS = { nix = true, system = true, source = true }
+local function installKind(snapshot)
+    local kind = if type(snapshot) == "table" then snapshot.install_kind else nil
+    return if type(kind) == "string" and INSTALL_KINDS[kind] == true then kind else ""
+end
+
 M.asString = asString
+M.installKind = installKind
 M.colorsConnector = colorsConnector
 M.stringList = stringList
 M.fileStem = fileStem

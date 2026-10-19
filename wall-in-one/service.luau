@@ -130,6 +130,7 @@ local function binary()
 end
 
 local function publish(state)
+    local reported = tostring(state.installKindReported or "")
     sequence += 1
     local published = {
         protocol = PROTOCOL,
@@ -175,7 +176,15 @@ local function publish(state)
         lifecycle = lifecycle,
         -- "nix", "system" or "unknown"; with both installed, "unknown" and
         -- `installConflict` set, and nothing is started.
-        installKind = install.kind,
+        -- A kind the running service reports about itself wins for display;
+        -- otherwise the one found by path. `installKindReported` is the
+        -- reported kind or empty. `installMismatch` is set when the service
+        -- is from the other install than the one found on disk ("source"
+        -- never counts); it never blocks anything.
+        installKind = if reported ~= "" then reported else install.kind,
+        installKindReported = reported,
+        installMismatch = (reported == "nix" or reported == "system")
+            and (install.kind == "nix" or install.kind == "system") and reported ~= install.kind,
         installConflict = install.conflict,
         installNix = install.nix or "",
         installSystem = install.system or "",
@@ -322,6 +331,7 @@ local function publishStatus(line)
         outputError = asString(snapshot.output_discovery_error),
         openPages = status.stringList(snapshot.open_pages),
         runtimeError = tostring(snapshot.last_error or ""),
+        installKindReported = status.installKind(snapshot),
         error = "",
     })
     publishMenu(snapshot, "", displays)
