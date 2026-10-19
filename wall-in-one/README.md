@@ -61,8 +61,11 @@ plugin runs `systemctl --user start wall-in-one.service` only once systemd has
 stopped trying. A masked unit is reported as turned off and one with a bad
 setting as unavailable; neither is started. When the user manager cannot see
 the unit at all (a Nix profile on a distribution that does not link the
-package's `share/systemd/user` into systemd's search path, say), or cannot be
-reached (no session bus), the service is started directly as below. The unit
+package's `share/systemd/user` into systemd's search path, say), or there is
+no user manager at all (no `$XDG_RUNTIME_DIR/systemd/private` socket, seen twice
+more than 5 s apart), the service is started directly as below. A `systemctl`
+that fails while that socket exists is treated as temporary: the panel says the
+service is unavailable, it asks again every 2 s, and nothing is started. The unit
 is looked for again every 5 minutes, when a direct start fails, and after a
 settings change; it is also read once, without starting anything, while a
 directly started service runs. A running directly started service is never
@@ -115,7 +118,7 @@ shows a status line, never a Start button:
 | stopped or failed for any other reason | Restarting in 15 s… | starts it after 5 s, then 15 s, 60 s and every 5 minutes; a run of two minutes resets that |
 | failed with exit 78 (configuration) in the runtime or its preflight | the error, with **Open Wall-in-One**; trying again in 5 min | starts it only every 5 minutes, since only the preflight's recompile can fix it |
 | `start-limit-hit` | keeps stopping; trying again in 5 min | runs `systemctl --user reset-failed` and starts it, only every 5 minutes |
-| not found, or no user manager | the first start is at once, then Restarting in 15 s… as above | starts the service directly, like a system without `systemctl`; looks for the unit again every 5 minutes |
+| not found, or no user manager socket (seen twice) | the first start is at once, then Restarting in 15 s… as above | starts the service directly, like a system without `systemctl`; looks for the unit again every 5 minutes |
 | masked | turned off | nothing |
 
 The unit restarts itself after crashes and gives up after five starts in 60
@@ -208,7 +211,8 @@ companion says so, names both paths in the panel (the bar says "Two installs"),
 disables the controls, and starts or restarts nothing until you remove one; it
 only reads status meanwhile. With exactly one install found, every command and
 the direct start use that install's binaries, even when its directory is not on
-the `PATH` Noctalia runs with. Setting **Executable** skips this
+the `PATH` Noctalia runs with. To use a build on `PATH` (or any other) instead
+of the install found, set **Executable** to it. Setting **Executable** skips this
 check, and also means a direct start instead of the `wall-in-one.service` user
 unit, so disable that unit if it is enabled, or systemd and the companion may
 both restart the service. The check runs at load, on a settings change, and

@@ -182,13 +182,15 @@ plugin owns a bar widget, a controls panel, a singleton runtime client, and the
 shared state it publishes. The application owns and installs the Noctalia user
 palette template; this plugin does not ship a second copy.
 
-It starts and keeps up the packaged `wall-in-one.service` user unit. Only with
-an explicit executable override, or on a system without `systemctl`, does it
-start the standalone `wall-in-one-service --wait-for-config` Rust runtime
-instead, after preparing the saved configuration and validating it with Rust.
-On a systemd system where the user manager cannot see the unit (or cannot be reached), it starts the runtime directly as well.
-An installed unit's startup failure is reported, not bypassed by a second
-process.
+It starts and keeps up the packaged `wall-in-one.service` user unit. It
+starts the standalone `wall-in-one-service --wait-for-config` Rust runtime
+instead, after preparing the saved configuration and validating it with Rust,
+in only four cases: an explicit executable override; a system without
+`systemctl`; a user manager that sees no such unit (`LoadState=not-found`); or
+no user manager at all (no `$XDG_RUNTIME_DIR/systemd/private` socket, seen
+twice more than 5 s apart). A failing `systemctl` while that socket exists is
+treated as temporary, never as a reason to start directly. An installed unit's
+startup failure is reported, not bypassed by a second process.
 The plugin reaches both processes through `wall-in-one ctl <verb>`: runtime
 verbs and one atomic inventory snapshot use
 `$XDG_RUNTIME_DIR/wall-in-one-runtime.sock`, while opening an authoring page

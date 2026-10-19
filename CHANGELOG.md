@@ -35,10 +35,15 @@ the same for both.
   (every minute during a conflict) on the service's refresh ticks, never on
   each poll.
 - A systemd user manager that cannot see the unit at all (Nix profile on a
-  non-NixOS distribution), or one that cannot be reached, no longer leaves
-  the service unstarted: it is started directly, and the unit is looked for
+  non-NixOS distribution), or no user manager at all (no
+  `$XDG_RUNTIME_DIR/systemd/private` socket, seen twice more than 5 s apart),
+  no longer leaves the service unstarted: it is started directly, and the unit is looked for
   again every 5 minutes, after a failed direct start, and after a settings
-  change. A masked or misconfigured unit stays off. A running service is never
+  change. A masked or misconfigured unit stays off, and a failing `systemctl`
+  while the user manager's socket exists is treated as temporary and never
+  starts a second runtime. The read of the unit made while the service runs
+  only learns who runs it (only an `active` unit counts) and never decides a
+  start; it is tried at most every 5 minutes even when it times out. A running service is never
   restarted because a unit appeared.
 - With exactly one install found, every command and the direct start use that
   install's binaries, even when its directory is not on `PATH`, instead of
