@@ -14,7 +14,8 @@ start), a Refresh recheck, `LOGNAME` for an unset `USER`, and a direct start
 pinned to the install found. A reported `install_kind` is covered for
 display, a 0.3 reply without it, an unknown value, `source`, and the mismatch
 notice with its restart advice. A missing user unit starts the service
-directly; masked and bad units stay off. The keep-alive tests cover:
+directly (no unit, or no user manager seen twice); a temporary `systemctl`
+failure starts nothing; masked and bad units stay off. The keep-alive tests cover:
 - the 5/15/60/300-second backoff and its reset;
 - at most three starts in any minute;
 - deferring to systemd's own restarts;
