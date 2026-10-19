@@ -21,7 +21,7 @@ inside the guest. Once every file is committed, `.#...` is equivalent.
 | --- | --- |
 | `vm-test` | Hydra rendering, actions, hot reload, settings, and native searchable glyph picker |
 | `vm-test-theme` | Live built-in scheme and dark/light transitions in both widgets and their already-open panels |
-| `vm-preview-companion` | Screenshots of the real Wall-in-One panel in 13 fixture states, dark and light, against a fake app and a fake `systemctl` |
+| `vm-preview-companion` | Screenshots of the real Wall-in-One panel in 12 fixture states, dark and light, against a fake app and a fake `systemctl` |
 
 Each suite also exposes an interactive driver by adding `-driver` to its
 package name. For example:
@@ -95,7 +95,7 @@ plugin or harness change; a prior result does not certify the current tree.
 
 `vm-preview-companion` is a preview, not a gate, so it is a package rather
 than a flake check. It renders the real `goober/wall-in-one:controls` panel
-for each of the 13 fixtures in `wall-in-one/tests/companion_fixtures.py`, in
+for each of the 12 fixtures in `wall-in-one/tests/companion_fixtures.py`, in
 dark and light, on headless Sway with two outputs. The pictures are generated
 with ImageMagick at build time. The fixtures are:
 
@@ -103,7 +103,7 @@ with ImageMagick at build time. The fixtures are:
   displays in a mixed state, your pick, battery pause, a skipped wallpaper,
   and a playback error;
 - for the keep-alive: starting, restarting with backoff, a configuration
-  error, an app upgrade in progress, and a unit that is not installed.
+  error, and an app upgrade in progress.
 
 The plugin runs as installed: no executable override, so it takes the
 packaged-unit path. A fake `wall-in-one` answers `ctl status` from the

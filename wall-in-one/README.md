@@ -61,10 +61,12 @@ plugin runs `systemctl --user start wall-in-one.service` only once systemd has
 stopped trying. A masked unit is reported as turned off and one with a bad
 setting as unavailable; neither is started. When the user manager cannot see
 the unit at all (a Nix profile on a distribution that does not link the
-package's `share/systemd/user` into systemd's search path, say), the service
-is started directly as below, and the unit is looked for again every 5
-minutes. A directly started service that is running is never touched when a
-unit appears; the unit is used the next time a start is needed.
+package's `share/systemd/user` into systemd's search path, say), or cannot be
+reached (no session bus), the service is started directly as below. The unit
+is looked for again every 5 minutes, when a direct start fails, and after a
+settings change; it is also read once, without starting anything, while a
+directly started service runs. A running directly started service is never
+touched when a unit appears; the unit is used the next time a start is needed.
 An explicit executable override, a system without `systemctl`, or no unit, runs
 `wall-in-one --service-startup-prepare` and `wall-in-one-service --check-config`
 before starting `wall-in-one-service --wait-for-config` directly. An override
@@ -113,7 +115,7 @@ shows a status line, never a Start button:
 | stopped or failed for any other reason | Restarting in 15 s… | starts it after 5 s, then 15 s, 60 s and every 5 minutes; a run of two minutes resets that |
 | failed with exit 78 (configuration) in the runtime or its preflight | the error, with **Open Wall-in-One**; trying again in 5 min | starts it only every 5 minutes, since only the preflight's recompile can fix it |
 | `start-limit-hit` | keeps stopping; trying again in 5 min | runs `systemctl --user reset-failed` and starts it, only every 5 minutes |
-| not found (no unit) | Restarting in 15 s… | starts the service directly, like a system without `systemctl`; looks for the unit again every 5 minutes |
+| not found, or no user manager | the first start is at once, then Restarting in 15 s… as above | starts the service directly, like a system without `systemctl`; looks for the unit again every 5 minutes |
 | masked | turned off | nothing |
 
 The unit restarts itself after crashes and gives up after five starts in 60
@@ -198,14 +200,15 @@ $ nix profile install github:Go08er/wall-in-one
 The panel shows which kind it found ("Installed with Nix" or "Installed as a
 system package"). It looks for `wall-in-one` in the Nix profile locations
 (`~/.nix-profile`, `~/.local/state/nix/profile`, `/etc/profiles/per-user/$USER`,
-`/run/current-system/sw`, `/nix/var/nix/profiles/default`) and in `/usr/bin`
-and `/usr/local/bin`; the location decides, as the plugin API cannot resolve
-symlinks. `/usr/local/bin` is not counted as a system location: distribution
+`/run/current-system/sw`, `/nix/var/nix/profiles/default`) and in `/usr/bin`.
+It only checks that files exist and does not follow symlinks, so the location
+decides. `/usr/local/bin` is not counted as a system location: distribution
 packages never install there. If both a Nix and a system install exist, the
-companion says so, names both paths in the panel and the bar, disables the
-controls, and starts or restarts nothing until you remove one; it only reads
-status meanwhile. With exactly one install found, a direct start runs both
-binaries from that install's directory. Setting **Executable** skips this
+companion says so, names both paths in the panel (the bar says "Two installs"),
+disables the controls, and starts or restarts nothing until you remove one; it
+only reads status meanwhile. With exactly one install found, every command and
+the direct start use that install's binaries, even when its directory is not on
+the `PATH` Noctalia runs with. Setting **Executable** skips this
 check, and also means a direct start instead of the `wall-in-one.service` user
 unit, so disable that unit if it is enabled, or systemd and the companion may
 both restart the service. The check runs at load, on a settings change, and
@@ -217,9 +220,11 @@ A running application 0.4 also reports its own install kind (`nix`, `system`
 or `source`, shown as "Development build"), and that is what the panel shows
 while it runs; it never lifts the two-installs error, and if it differs from
 the one install found, a quiet line says which install it is from and how
-to restart it: `systemctl --user restart wall-in-one.service` when the user
-unit runs it (naming the unit's file when known), or `wall-in-one ctl quit`
-when the companion started it, after which it starts the installed one.
+to restart it. The companion reads the unit once, without starting anything,
+to know: `systemctl --user restart wall-in-one.service` when the user unit
+runs it (the unit's file on a line of its own), or `wall-in-one ctl quit` when
+it was started directly, after which the companion starts the installed one.
+Until it knows, no command is named.
 
 Its own README covers `nix run`, using it as a flake input, and what the
 package brings with it (mpvpaper, ffmpeg, and linux-wallpaperengine). If the
@@ -329,9 +334,9 @@ Plugin settings, owned by the singleton service:
 - **Refresh seconds** — how often the service asks the app for its state.
   Default 15, range 5–300. This is the only polling the plugin does.
 - **Executable** (advanced) — full path to `wall-in-one`. Empty means use
-  `PATH`. Setting it skips the check for a Nix and a system install side by
-  side, and makes the companion start the service directly rather than through
-  the `wall-in-one.service` user unit; disable that unit if it is enabled.
+  `PATH`. Setting it starts the service directly, not through the
+  `wall-in-one.service` user unit (disable that unit), and skips the check for
+  a Nix and a system install side by side.
 
 Widget settings, per bar placement:
 

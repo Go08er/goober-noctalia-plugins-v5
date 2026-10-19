@@ -35,12 +35,14 @@ the same for both.
   (every minute during a conflict) on the service's refresh ticks, never on
   each poll.
 - A systemd user manager that cannot see the unit at all (Nix profile on a
-  non-NixOS distribution) no longer leaves the service unstarted: it is
-  started directly, and the unit is looked for again every 5 minutes. A
-  masked unit stays off. A running service is never restarted because a unit
-  appeared.
-- With exactly one install found, a direct start runs both binaries from that
-  install's directory instead of whichever comes first on `PATH`.
+  non-NixOS distribution), or one that cannot be reached, no longer leaves
+  the service unstarted: it is started directly, and the unit is looked for
+  again every 5 minutes, after a failed direct start, and after a settings
+  change. A masked or misconfigured unit stays off. A running service is never
+  restarted because a unit appeared.
+- With exactly one install found, every command and the direct start use that
+  install's binaries, even when its directory is not on `PATH`, instead of
+  whichever comes first there.
 - The companion does not depend on niri or any compositor.
 - When the running service reports its own install kind (`install_kind` in
   its status: `nix`, `system` or `source`), that wins for the display line,
@@ -54,7 +56,8 @@ the same for both.
   other (`nix` against only `/usr/bin/wall-in-one`, say), the panel adds a
   quiet line saying which install the service is from and how to restart it
   (`systemctl --user restart wall-in-one.service`, or `wall-in-one ctl quit`
-  for a directly started one; the unit's file is named when known). It blocks
+  for a directly started one). The companion reads the unit once to know which,
+  and names no command until it does; the unit's file has a line of its own. It blocks
   nothing, and `source` never triggers it. The "Installed with..." line is
   hidden during a conflict.
 

@@ -186,7 +186,7 @@ It starts and keeps up the packaged `wall-in-one.service` user unit. Only with
 an explicit executable override, or on a system without `systemctl`, does it
 start the standalone `wall-in-one-service --wait-for-config` Rust runtime
 instead, after preparing the saved configuration and validating it with Rust.
-On a systemd system without the unit it reports the service as not installed.
+On a systemd system where the user manager cannot see the unit (or cannot be reached), it starts the runtime directly as well.
 An installed unit's startup failure is reported, not bypassed by a second
 process.
 The plugin reaches both processes through `wall-in-one ctl <verb>`: runtime
@@ -251,7 +251,7 @@ deterministic command fixtures without touching the host Noctalia session or
 configuration. The original `vm-test` retains Hydra's render and glyph-picker
 coverage. The shared `vm-test-theme` checks live theme changes in both plugins'
 widgets and open panels. `nix build -L path:.#vm-preview-companion` renders the
-Wall-in-One panel in 13 fixture states (runtime and keep-alive), dark and
+Wall-in-One panel in 12 fixture states (runtime and keep-alive), dark and
 light, against a fake app and a fake `systemctl`.
 See `tests/vm/README.md` for details. This companion
 repository has no standalone Wall-in-One app/runtime VM; the application
