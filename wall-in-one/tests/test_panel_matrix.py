@@ -966,9 +966,22 @@ class PanelFixtureMatrix(unittest.TestCase):
             " installUnitPath = '/usr/lib/systemd/user/wall-in-one.service' }"
         )
         checks = """
-        assert(anyTextContains('from your Nix install') and anyTextContains('the system package install is the one found'))
+        assert(anyTextContains('from your Nix install') and anyTextContains('not the system package one'))
+        assert(anyTextContains('systemctl --user restart wall-in-one.service'))
+        -- The unit file has its own line, so the command is never cut off.
+        assert(#all(function(node) return node.props.key == 'install-unit-path' end) == 1)
         assert(anyTextContains('/usr/lib/systemd/user/wall-in-one.service'), 'unit file')
         assert(#all(function(node) return node.props.key == 'install-mismatch' end) == 1)
+        """
+        self.present("panel.luau", state, menu, checks, PANEL_OPEN)
+        # Mode not known yet: say which install, but name no command.
+        state = (
+            "{ running = true, lifecycle = 'running', installKind = 'nix', installKindReported = 'nix',"
+            " installConflict = false, installMismatch = true, installMode = 'unknown' }"
+        )
+        checks = """
+        assert(anyTextContains('from your Nix install'))
+        assert(not anyTextContains('systemctl') and not anyTextContains('ctl quit'), 'a command was named')
         """
         self.present("panel.luau", state, menu, checks, PANEL_OPEN)
 

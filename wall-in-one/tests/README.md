@@ -35,12 +35,13 @@ the real client deadline and cold-starts this companion in its desktop VM.
 
 ## Fixture matrix
 
-`companion_fixtures.py` holds 13 fixtures. Eight are runtime states: two
+`companion_fixtures.py` holds 12 fixtures. Eight are runtime states: two
 outputs, stale status, one wallpaper on both displays, separate displays in a
 mixed state, your pick, battery pause, a skipped wallpaper, and a playback
-error. Five are keep-alive states, each with the unit as `systemctl show`
+error. Four are keep-alive states, each with the unit as `systemctl show`
 reports it and any app lock held: starting, restarting with backoff, a
-configuration error, an upgrade in progress, and not installed.
+configuration error, and an upgrade in progress. A missing unit starts the
+service directly, which the service tests cover.
 `test_panel_matrix.py` (run by `test_thin_client.py`) drives each through the
 real `service.luau` against a fake systemctl and lock table. It then renders
 the published state with the real `panel.luau` and `widget.luau`. It checks the wording (no

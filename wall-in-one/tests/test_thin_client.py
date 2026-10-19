@@ -225,6 +225,7 @@ class ThinClientContract(unittest.TestCase):
             "panel.install.source",
             "panel.install.mismatch_unit",
             "panel.install.mismatch_direct",
+            "panel.install.mismatch_unknown",
             "panel.install.kind_nix",
             "panel.install.kind_system",
             "panel.install.unit_path",
@@ -293,8 +294,9 @@ class ThinClientContract(unittest.TestCase):
     def test_service_launch_and_retry_contract_is_explicit(self) -> None:
         source = read("service.luau")
         # Status/actions, open-app, startup steps, the detached runtime, the
-        # unit inspection and the lock probe: nothing else spawns a process.
-        self.assertEqual(source.count("noctalia.runAsync("), 6)
+        # unit inspection, the read-only unit probe while it runs, and the lock
+        # probe: nothing else spawns a process.
+        self.assertEqual(source.count("noctalia.runAsync("), 7)
         keepalive = (ROOT / "lib" / "keepalive.luau").read_text(encoding="utf-8")
 
         direct = source[source.index("launchDirect = function") : source.index("local function startNow")]
@@ -914,16 +916,18 @@ class ThinClientContract(unittest.TestCase):
     NOT_FOUND = '{timedOut=false, exitCode=0, stdout="LoadState=not-found\\nActiveState=inactive\\n"}'
     # Answers whatever call is pending the way a stopped service with UNIT would.
     DRIVE = r"""
-        local function drive(reply, steps)
+        local function drive(reply, steps, prepare)
             for _ = 1, steps do
                 tick(5)
                 local call = calls[#calls]
                 if call.callback ~= nil and not call.answered then
                     if ran("ctl status") then complete(down)
-                    elseif ran("systemctl --user show") then complete(reply)
+                    elseif ran("systemctl --user show") then
+                        complete(if type(reply) == "function" then reply() else reply)
                     elseif ran("wall-in-one-lock-probe") then complete(free)
-                    elseif ran("--service-startup-prepare") or ran("--check-config")
-                        or ran("systemctl --user start") or ran("reset-failed") then complete(ok) end
+                    elseif ran("--service-startup-prepare") then complete(prepare or ok)
+                    elseif ran("--check-config") or ran("systemctl --user start")
+                        or ran("reset-failed") then complete(ok) end
                 end
             end
         end
@@ -956,28 +960,34 @@ class ThinClientContract(unittest.TestCase):
             expect("ctl status")
             complete(down)
             complete(notFound)
-            drive(notFound, 30)
-            assert(count("--service-startup-prepare") >= 1)
-            -- The directly started runtime answers. The unit now exists, but is
-            -- neither looked at nor started while it runs.
-            local shows = count("systemctl --user show")
-            tick(1)
-            if ran("ctl status") and not calls[#calls].answered then complete(healthy) end
+            expect("wall-in-one-lock-probe")
+            complete(free)
+            expect("--service-startup-prepare")
+            complete(ok)
+            complete(ok)
+            expect("ctl status")
+            complete(healthy)
+            -- The directly started runtime answers; its owner is checked once.
+            expect("systemctl --user show")
+            complete(notFound)
+            assert(published().running == true and published().installMode == "direct")
+            -- The unit appears. It is only read (never started) while the
+            -- runtime runs.
             for _ = 1, 3 do
                 tick(400)
                 if ran("ctl status") and not calls[#calls].answered then complete(healthy) end
+                if ran("systemctl --user show") and not calls[#calls].answered then complete(unit("inactive")) end
             end
             assert(published().running == true and published().installMode == "direct")
-            assert(count("systemctl --user show") == shows, "a running runtime was inspected")
             assert(count("systemctl --user start") == 0, "the unit was started over a running runtime")
             -- It dies later: now the unit is seen and used.
             onIpc("refresh", nil)
             complete(down)
             expect("systemctl --user show")
             complete(unit("failed", "exit-code"))
-            assert(published().installMode == "unit")
             drive(unit("failed", "exit-code"), 30)
             assert(count("systemctl --user start") >= 1, "the unit was not used once it existed")
+            assert(published().installMode == "unit", tostring(published().installMode))
             """.replace("REPLY", self.NOT_FOUND),
             (self.NIX_BIN,),
             packaged=True,
@@ -1159,17 +1169,30 @@ class ThinClientContract(unittest.TestCase):
             packaged=True,
         )
 
-    def test_mismatch_publishes_the_mode_and_the_unit_file(self) -> None:
+    def test_mismatch_mode_is_read_from_the_unit_not_guessed(self) -> None:
         # Service reports "system", only the Nix install is found.
-        for systemd, mode in ((True, "unit"), (False, "direct")):
-            with self.subTest(mode=mode):
+        for systemd, reply, mode in (
+            (True, 'unit("active")', "unit"),
+            (True, 'unit("inactive")', "direct"),
+            (True, self.NOT_FOUND, "direct"),
+            (True, '{timedOut=false, exitCode=1, stderr="Failed to connect to bus"}', "direct"),
+            (False, None, "direct"),
+        ):
+            with self.subTest(mode=mode, reply=reply):
+                probe = "" if reply is None else f"""
+                    expect("systemctl --user show")
+                    assert(published().installMode == "unknown", "guessed before the unit was read")
+                    complete({reply})
+                    """
                 self.run_service_case(
                     r"""
                     fixtureStatus.install_kind = "system"
+                    local before = count("systemctl --user show")
                     complete(healthy)
                     assert(published().installMismatch == true)
+                    PROBE
                     assert(published().installMode == "MODE", tostring(published().installMode))
-                    """.replace("MODE", mode),
+                    """.replace("PROBE", probe).replace("MODE", mode),
                     (self.NIX_BIN,),
                     packaged=True,
                     seed=f"systemctlAvailable = {str(systemd).lower()}\n",
@@ -1178,17 +1201,183 @@ class ThinClientContract(unittest.TestCase):
         # install is visible.
         self.run_service_case(
             r"""
-            expect("ctl status")
-            complete(down)
-            expect("FragmentPath")
+            fixtureStatus.install_kind = "system"
+            complete(healthy)
+            expect("systemctl --user show")
             complete({ timedOut=false, exitCode=0,
-                stdout="LoadState=loaded\nActiveState=inactive\nSubState=dead\nResult=success\n"
+                stdout="LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\n"
                     .. "FragmentPath=/usr/lib/systemd/user/wall-in-one.service\n" })
             assert(published().installUnitPath == "/usr/lib/systemd/user/wall-in-one.service")
+            assert(published().installMode == "unit")
+            -- Read once, not on every status.
+            tick(20)
+            if ran("ctl status") and not calls[#calls].answered then complete(healthy) end
+            assert(count("systemctl --user show") == 1)
             """,
             (self.NIX_BIN,),
             packaged=True,
         )
+
+    def test_failing_direct_starts_re_ask_for_the_unit_after_300_s(self) -> None:
+        self.run_service_case(
+            self.DRIVE + r"""
+            local unitNow = function() return NOTFOUND end
+            local failing = { timedOut=false, exitCode=1, stdout="", stderr="preflight failed" }
+            expect("ctl status")
+            complete(down)
+            expect("systemctl --user show")
+            complete(unitNow())
+            drive(unitNow, 20, failing)
+            assert(count("--service-startup-prepare") >= 2, "direct starts did not loop")
+            -- The user links the unit in (or enables targets.genericLinux).
+            unitNow = function() return unit("inactive") end
+            local shows = count("systemctl --user show")
+            drive(unitNow, 200, failing)
+            assert(count("systemctl --user show") > shows,
+                "the unit was not asked about again in 1000 s of failing direct starts")
+            assert(count("systemctl --user start") >= 1, "the unit was not used once it appeared")
+            """.replace("NOTFOUND", self.NOT_FOUND),
+            (self.NIX_BIN, self.NIX_BIN + "-service"),
+            packaged=True,
+        )
+        # A settings change asks at once, without waiting for a failed start.
+        self.run_service_case(
+            self.DRIVE + r"""
+            local unitNow = function() return NOTFOUND end
+            expect("ctl status")
+            complete(down)
+            complete(unitNow())
+            drive(unitNow, 4, { timedOut=false, exitCode=1, stdout="", stderr="preflight failed" })
+            assert(published().lifecycle == "restarting", published().lifecycle)
+            local shows = count("systemctl --user show")
+            onConfigChanged()
+            for _ = 1, 3 do
+                if ran("ctl status") and not calls[#calls].answered then complete(down) end
+            end
+            tick(1)
+            expect("systemctl --user show")
+            assert(count("systemctl --user show") == shows + 1)
+            """.replace("NOTFOUND", self.NOT_FOUND),
+            (self.NIX_BIN, self.NIX_BIN + "-service"),
+            packaged=True,
+        )
+
+    def test_no_user_manager_falls_back_to_a_direct_start(self) -> None:
+        # systemctl exists but there is no session bus: a direct start, asked
+        # again on the slow cadence. Masked and bad units stay terminal.
+        self.run_service_case(
+            self.DRIVE + r"""
+            local busError = function()
+                return { timedOut=false, exitCode=1, stdout="", stderr="Failed to connect to bus: No medium found" }
+            end
+            expect("ctl status")
+            complete(down)
+            complete(busError())
+            drive(busError, 70)
+            assert(count("--service-startup-prepare") >= 1,
+                "no user manager: lifecycle=" .. published().lifecycle .. ", never started")
+            assert(count("systemctl --user start") == 0)
+            assert(published().installMode == "direct")
+            """,
+            (self.NIX_BIN, self.NIX_BIN + "-service"),
+            packaged=True,
+        )
+
+    def test_unit_runtime_that_won_the_race_is_shown_as_unit(self) -> None:
+        # A direct start is accepted, but the unit (which appeared meanwhile)
+        # is what answers: one read-only look corrects the mode.
+        self.run_service_case(
+            r"""
+            expect("ctl status")
+            complete(down)
+            complete(NOTFOUND)
+            expect("wall-in-one-lock-probe")
+            complete(free)
+            expect("--service-startup-prepare")
+            complete(ok)
+            complete(ok)
+            expect("ctl status")
+            complete(healthy)
+            assert(published().running == true and published().installMode == "direct")
+            expect("systemctl --user show")
+            complete(unit("active"))
+            assert(published().installMode == "unit", tostring(published().installMode))
+            """.replace("NOTFOUND", self.NOT_FOUND),
+            (self.NIX_BIN, self.NIX_BIN + "-service"),
+            packaged=True,
+        )
+
+    def test_found_install_is_used_without_path_for_every_call(self) -> None:
+        # Noctalia run as a systemd user service has no ~/.nix-profile/bin on
+        # PATH: the found install is used for the start and for every command.
+        self.run_service_case(
+            self.DRIVE + r"""
+            assert(published().installKind == "nix")
+            assert(string.find(calls[1].command, "'/home/tester/.nix-profile/bin/wall-in-one' ctl status", 1, true),
+                calls[1].command)
+            complete(down)
+            drive(function() return NOTFOUND end, 10)
+            assert(count("'/home/tester/.nix-profile/bin/wall-in-one' --service-startup-prepare") >= 1,
+                "installKind=nix but nothing is started; lifecycle=" .. published().lifecycle)
+            """.replace("NOTFOUND", self.NOT_FOUND),
+            (self.NIX_BIN, self.NIX_BIN + "-service"),
+            packaged=True,
+            seed='noctalia.commandExists = function(name) return name == "systemctl" and systemctlAvailable end\n',
+        )
+
+    def test_ctl_quit_advice_restarts_from_the_found_install(self) -> None:
+        self.run_service_case(
+            self.DRIVE + r"""
+            fixtureStatus.install_kind = "nix"
+            complete(healthy)
+            assert(published().installMismatch == true and published().installMode == "direct")
+            tick(15)
+            expect("ctl status")
+            complete(down)
+            drive(function() return unit("inactive") end, 6)
+            assert(count("'/usr/bin/wall-in-one' --service-startup-prepare") >= 1,
+                "no restart from the found install after quit")
+            assert(count("'/usr/bin/wall-in-one-service' --wait-for-config") >= 1)
+            """,
+            (self.SYSTEM_BIN, "/usr/bin/wall-in-one-service"),
+            packaged=True,
+            seed="systemctlAvailable = false\n",
+        )
+
+    def test_parse_unit_tolerates_fragment_path_variants(self) -> None:
+        runtime = discover_tool("luau")
+        if runtime is None:
+            self.skipTest("standalone luau runtime is not discoverable")
+        checks = r"""
+        local keepalive = require("./lib/keepalive.luau")
+        local function p(text) return keepalive.parseUnit(text) end
+        local old = p("LoadState=loaded\nActiveState=failed\nSubState=failed\nResult=exit-code\nExecMainStatus=1\n")
+        assert(old.path == "" and keepalive.classify(old) == "down")
+        local empty = p("LoadState=not-found\nActiveState=inactive\nFragmentPath=\n")
+        assert(empty.path == "" and keepalive.classify(empty) == "not-installed")
+        local spaced = p("LoadState=loaded\nActiveState=inactive\nFragmentPath=/home/a b/.config/systemd/user/wall-in-one.service\n")
+        assert(spaced.path == "/home/a b/.config/systemd/user/wall-in-one.service", spaced.path)
+        local pre = p("ExecStartPre={ path=wall-in-one ; argv[]=wall-in-one --service-startup-prepare ; code=exited ; status=78 }\nLoadState=loaded\nActiveState=failed\nFragmentPath=/u\n")
+        assert(keepalive.classify(pre) == "config-error" and pre.path == "/u")
+        """
+        with tempfile.TemporaryDirectory(prefix="wio-parse-") as temporary:
+            script = Path(temporary) / "case.luau"
+            script.write_text("local noctalia = {}\n" + module_shim() + "\n" + textwrap.dedent(checks))
+            result = subprocess.run([str(runtime), str(script)], capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_preview_fixture_count_is_not_hard_coded_in_the_vm(self) -> None:
+        # The VM asserted a fixture count that went stale; it now derives it.
+        nix = (ROOT.parent / "tests" / "vm" / "companion-preview.nix").read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r"len\(order\)\s*==\s*\d+", nix), "a hard-coded fixture count")
+        import companion_fixtures  # noqa: PLC0415
+
+        self.assertGreaterEqual(len(companion_fixtures.FIXTURES), 1)
+        for text in ("13 fixture", "13 fixtures"):
+            for doc in ("README.md", "tests/vm/README.md", "wall-in-one/tests/README.md"):
+                self.assertNotIn(text, (ROOT.parent / doc).read_text(encoding="utf-8"), doc)
+        for doc in ("README.md", "tests/vm/README.md", "wall-in-one/tests/README.md"):
+            self.assertIn(f"{len(companion_fixtures.FIXTURES)} fixture", (ROOT.parent / doc).read_text(encoding="utf-8"), doc)
 
     def test_conflict_never_publishes_restarting(self) -> None:
         self.run_service_case(
@@ -1363,7 +1552,7 @@ class ThinClientContract(unittest.TestCase):
         for reply, lifecycle in (
             ('{timedOut=false, exitCode=0, stdout="LoadState=masked\\nActiveState=inactive\\n"}', "disabled"),
             ('{timedOut=false, exitCode=0, stdout="LoadState=bad-setting\\n"}', "unit-unavailable"),
-            ('{timedOut=false, exitCode=1, stderr="Failed to connect to bus"}', "unit-unavailable"),
+            ('{timedOut=true, exitCode=-1}', "unit-unavailable"),
         ):
             with self.subTest(lifecycle=lifecycle, reply=reply):
                 self.run_service_case(r"""
