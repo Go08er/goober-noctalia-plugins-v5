@@ -113,6 +113,13 @@ local unitPath = ""
 -- the service runs directly.
 local ownedBy = ""
 local unitProbing = false
+-- When the read-only owner probe last ran (or was tried), so a `show` that
+-- keeps timing out is not repeated on every poll.
+local probeAttemptAt = 0
+-- First time no user manager was seen. Starting directly needs two sightings
+-- more than the unit's own RestartSec apart, so a manager that is merely
+-- re-executing never makes a second runtime.
+local noManagerSince = 0
 -- Set when a direct start has just been accepted: the next successful status
 -- asks the unit once whether it, not this start, is what answered.
 local verifyOwner = false
@@ -361,8 +368,8 @@ local function publishStatus(line)
     publishMenu(snapshot, "", displays)
     if systemdManaged() then
         local mismatch = lastPublished ~= nil and lastPublished.installMismatch == true
-        local stale = unitStale()
-        if verifyOwner or (ownedBy == "" and mismatch) or (ownedBy == "direct" and stale) then
+        local due = probeAttemptAt == 0 or os.time() - probeAttemptAt >= keepalive.SLOW_SECONDS
+        if verifyOwner or (due and ((ownedBy == "" and mismatch) or ownedBy == "direct")) then
             verifyOwner = false
             probeUnit()
         end
@@ -595,7 +602,9 @@ local function launchFailed(detail, exitCode)
         inspect(false)
     elseif systemdManaged() and unitStale() then
         -- Direct starts keep failing: a unit may have appeared meanwhile.
-        directConfigError = exitCode == EX_CONFIG
+        if exitCode == EX_CONFIG then
+            directConfigError = true
+        end
         lifecycleDetail = tostring(detail or "")
         inspect(false)
     elseif exitCode == EX_CONFIG then
@@ -751,6 +760,58 @@ end
 
 local TERMINAL = { ["not-installed"] = true, disabled = true, ["unit-unavailable"] = true }
 
+-- Plans a direct start of a service no unit owns, and runs it if already due.
+local function planNoUnit(immediate)
+    if directConfigError then
+        planRestart("config-error", lifecycleDetail, keepalive.SLOW_SECONDS)
+    else
+        planRestart("restarting", lifecycleDetail, if immediate then 0 else keepalive.delay(failures))
+    end
+    if restartAt > 0 and restartAt <= os.time() and scheduledAction == "start" and not busy then
+        runScheduled()
+    end
+end
+
+-- `systemctl show` failed. That alone is not evidence there is no unit (the
+-- user manager may be re-executing), so ask whether it exists at all: only a
+-- missing socket, seen twice, lets the service start directly.
+local function userManagerMissing(immediate, detail)
+    local function decide(socketPresent)
+        if socketPresent then
+            noManagerSince = 0
+            setLifecycle("unit-unavailable", detail)
+            schedule("inspect", os.time() + keepalive.BUSY_RECHECK_SECONDS)
+            return
+        end
+        local now = os.time()
+        if noManagerSince == 0 then
+            noManagerSince = now
+        end
+        if now - noManagerSince > keepalive.NO_MANAGER_GAP_SECONDS then
+            unitMissing, unitCheckedAt, unitPath, ownedBy = true, now, "", "direct"
+            planNoUnit(immediate)
+        else
+            setLifecycle("checking", "")
+            schedule("inspect", noManagerSince + keepalive.NO_MANAGER_RECHECK_SECONDS)
+        end
+    end
+    local runtimeDir = tostring(noctalia.getenv("XDG_RUNTIME_DIR") or "")
+    if runtimeDir == "" then
+        decide(false)
+        return
+    end
+    busy = true
+    local accepted = noctalia.runAsync("test -S " .. shellQuote(runtimeDir .. "/systemd/private"), function(result)
+        busy = false
+        decide(not result.timedOut and result.exitCode == 0)
+        pump()
+    end, SYSTEMD_QUERY_TIMEOUT_MS)
+    if not accepted then
+        busy = false
+        decide(true)
+    end
+end
+
 -- A runtime with no unit to own it has no supervisor but this plugin.
 local function planDirect(immediate)
     if directConfigError then
@@ -788,10 +849,12 @@ inspect = function(immediate)
         if result.timedOut then
             setLifecycle("unit-unavailable", noctalia.tr("state.unit_query_timed_out"))
             schedule("inspect", os.time() + keepalive.SLOW_SECONDS)
+        elseif result.exitCode ~= 0 then
+            local detail = noctalia.string.trim(tostring(result.stderr or ""))
+            userManagerMissing(immediate, if detail ~= "" then detail else noctalia.tr("state.failed"))
         else
-            -- A user manager that cannot be reached (no session bus, say) is
-            -- as good as no unit: start directly, and ask again later.
-            local unit = keepalive.parseUnit(if result.exitCode ~= 0 then "LoadState=not-found" else result.stdout)
+            noManagerSince = 0
+            local unit = keepalive.parseUnit(result.stdout)
             local class = keepalive.classify(unit)
             unitCheckedAt = os.time()
             unitPath = unit.path
@@ -847,18 +910,20 @@ probeUnit = function()
         return
     end
     unitProbing = true
+    probeAttemptAt = os.time()
     local accepted = noctalia.runAsync(keepalive.SHOW, function(result)
         unitProbing = false
-        if result.timedOut then
+        -- Strictly read-only: a timeout or a failed `show` says nothing about
+        -- whether a unit exists, and only `inspect` may decide that.
+        if result.timedOut or result.exitCode ~= 0 then
             return
         end
-        local unit = keepalive.parseUnit(if result.exitCode ~= 0 then "LoadState=not-found" else result.stdout)
-        unitCheckedAt = os.time()
+        local unit = keepalive.parseUnit(result.stdout)
         unitPath = unit.path
-        unitMissing = keepalive.classify(unit) == "not-installed"
-        ownedBy = if not unitMissing and (unit.active == "active" or unit.active == "activating")
-            then "unit"
-            else "direct"
+        -- Only a unit that is `active` owns a runtime that answers; one that
+        -- is `activating` (its preflight, or waiting to retry after losing the
+        -- singleton lock) does not. The status carries no pid to compare.
+        ownedBy = if keepalive.classify(unit) ~= "not-installed" and unit.active == "active" then "unit" else "direct"
         publish(table.clone(lastPublished or {}))
     end, SYSTEMD_QUERY_TIMEOUT_MS)
     if not accepted then

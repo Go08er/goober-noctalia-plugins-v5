@@ -24,6 +24,10 @@ M.SLOW_SECONDS = 300
 M.LOCK_RECHECK_SECONDS = 5
 -- systemd is starting, stopping, or about to restart the unit itself.
 M.BUSY_RECHECK_SECONDS = 2
+-- No user manager must be seen twice, more than the unit's RestartSec (5 s)
+-- apart, before a direct start: a manager re-executing is not an absence.
+M.NO_MANAGER_GAP_SECONDS = 5
+M.NO_MANAGER_RECHECK_SECONDS = 6
 -- A runtime that stays up this long resets the backoff.
 M.HEALTHY_RESET_SECONDS = 120
 
