@@ -26,6 +26,18 @@ the same for both.
 - The look-up runs at load, when settings change, and every 3 minutes
   (every minute during a conflict), never on each poll.
 - The companion does not depend on niri or any compositor.
+- When the running service reports its own install kind (`install_kind` in
+  its status: `nix`, `system` or `source`), that wins for the display line,
+  with "Development build" for `source`. Without it (the service is down, or
+  is a 0.3 service) the file check above decides. Any other value counts as
+  not reported. Published as `installKindReported` (empty when not reported).
+- A reported kind never clears the "installed twice" error: with both
+  installed, starts and commands stay blocked, as the companion cannot know
+  which binary a start would use.
+- If exactly one install is found but the running service says it is the
+  other (`nix` against only `/usr/bin/wall-in-one`, say), the panel adds a
+  quiet line saying the service is from a different install and suggesting a
+  restart. It blocks nothing, and `source` never triggers it.
 
 ## 2026-10-03 — Wall-in-One companion 0.2.1
 

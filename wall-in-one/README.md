@@ -197,6 +197,11 @@ names both paths, and starts or restarts nothing until you remove one; it only
 reads status meanwhile. Setting **Executable** skips this check. The check
 runs at load, on a settings change and every 3 minutes.
 
+A running application 0.4 also reports its own install kind (`nix`, `system`
+or `source`, shown as "Development build"), and that is what the panel shows
+while it runs; it never lifts the two-installs error, and if it differs from
+the one install found, a quiet line suggests restarting the service.
+
 Its own README covers `nix run`, using it as a flake input, and what the
 package brings with it (mpvpaper, ffmpeg, and linux-wallpaperengine). If the
 binary ends up somewhere that is not on `PATH` — a checkout's
