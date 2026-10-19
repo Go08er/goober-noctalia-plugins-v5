@@ -128,8 +128,9 @@
       "source": "Development build",
       "kind_nix": "Nix",
       "kind_system": "system package",
-      "mismatch_unit": "The running service is from your {running} install, but the {found} install is the one found. Restart it with: systemctl --user restart wall-in-one.service",
-      "mismatch_direct": "The running service is from your {running} install, but the {found} install is the one found. Restart it with: wall-in-one ctl quit (this plugin then starts the installed one).",
+      "mismatch_unit": "The running service is from your {running} install, not the {found} one. Restart it with: systemctl --user restart wall-in-one.service",
+      "mismatch_direct": "The running service is from your {running} install, not the {found} one. Restart it with: wall-in-one ctl quit (this plugin then starts the installed one).",
+      "mismatch_unknown": "The running service is from your {running} install, not the {found} one. Restart it to use the installed one.",
       "unit_path": "Unit file: {path}"
     }
   },
@@ -143,7 +144,7 @@
   },
   "settings": {
     "binary": {
-      "description": "Full path to the wall-in-one executable. Leave empty to use the one on PATH. Setting it makes the companion start the service directly instead of through the wall-in-one.service user unit; disable that unit if it is enabled, or systemd and the companion may both restart it. It also skips the check for a Nix and a system install side by side.",
+      "description": "Full path to the wall-in-one executable; empty uses the installed one, or PATH. Setting it starts the service directly, not through the wall-in-one.service user unit (disable that unit), and skips the check for a Nix and a system install side by side.",
       "label": "Executable"
     },
     "colors": {

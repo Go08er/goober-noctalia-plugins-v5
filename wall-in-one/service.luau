@@ -107,8 +107,17 @@ local installCheckedAt = 0
 local unitMissing = false
 local unitCheckedAt = 0
 local unitPath = ""
+-- What runs the service now: "unit" (systemd), "direct" (this companion, or
+-- some other detached start) or "" while that is not known. A unit is never
+-- assumed: it is read once, on a mismatch, and again on the slow cadence while
+-- the service runs directly.
+local ownedBy = ""
+local unitProbing = false
+-- Set when a direct start has just been accepted: the next successful status
+-- asks the unit once whether it, not this start, is what answered.
+local verifyOwner = false
 local appOpen = { inFlight = false, settleUntil = 0, pending = nil, last = nil }
-local invoke, pump, applyInterval, launchDirect, enqueue, inspect, openApp, useUnit
+local invoke, pump, applyInterval, launchDirect, enqueue, inspect, openApp, useUnit, installMode, probeUnit, systemdManaged, unitStale
 
 -- A widget can load before this service does. Clear the handshake so early
 -- clicks queue instead of vanishing.
@@ -131,6 +140,11 @@ local function binary()
     if override ~= "" then
         local expanded = tostring(noctalia.expandPath(override) or override)
         return if noctalia.fileExists(expanded) then expanded else nil
+    end
+    -- With exactly one install found, its own binary is what runs, whether or
+    -- not its directory is on this process's PATH.
+    if not install.conflict and (install.nix or install.system) ~= nil then
+        return install.nix or install.system
     end
     return if noctalia.commandExists("wall-in-one") then "wall-in-one" else nil
 end
@@ -193,7 +207,7 @@ local function publish(state)
             and (install.kind == "nix" or install.kind == "system") and reported ~= install.kind,
         -- "unit" when a systemd user unit owns the service, "direct" when this
         -- companion starts it; `installUnitPath` is that unit's file, if known.
-        installMode = if useUnit ~= nil and useUnit() then "unit" else "direct",
+        installMode = if installMode ~= nil then installMode() else "unknown",
         installUnitPath = unitPath,
         installConflict = install.conflict,
         installNix = install.nix or "",
@@ -345,6 +359,14 @@ local function publishStatus(line)
         error = "",
     })
     publishMenu(snapshot, "", displays)
+    if systemdManaged() then
+        local mismatch = lastPublished ~= nil and lastPublished.installMismatch == true
+        local stale = unitStale()
+        if verifyOwner or (ownedBy == "" and mismatch) or (ownedBy == "direct" and stale) then
+            verifyOwner = false
+            probeUnit()
+        end
+    end
 
     -- The packaged systemd timer owns this hand-off normally. Direct runtime
     -- fallback installations have no timer, so consume only visible
@@ -507,7 +529,7 @@ local function refreshInstall(force)
     end
 end
 
-local function systemdManaged()
+systemdManaged = function()
     return configuredOverride() == "" and noctalia.commandExists("systemctl")
 end
 
@@ -517,18 +539,17 @@ useUnit = function()
     return systemdManaged() and not unitMissing
 end
 
--- With exactly one install found, its own directory supplies both binaries,
--- not whichever comes first on PATH.
-local function pinnedInstall()
-    if configuredOverride() ~= "" or install.conflict then
-        return nil
+-- The unit was never read, or was last read a slow interval ago.
+unitStale = function()
+    return unitCheckedAt == 0 or os.time() - unitCheckedAt >= keepalive.SLOW_SECONDS
+end
+
+-- "unit", "direct" or "unknown": what the restart advice may name.
+installMode = function()
+    if not systemdManaged() then
+        return "direct"
     end
-    local path = if install.kind == "nix" then install.nix elseif install.kind == "system" then install.system else nil
-    if path == nil then
-        return nil
-    end
-    local sibling = string.gsub(path, "wall%-in%-one$", "wall-in-one-service")
-    return if sibling ~= path and noctalia.fileExists(sibling) then path else nil
+    return if ownedBy ~= "" then ownedBy else "unknown"
 end
 
 -- The standalone Rust runtime is what should be started when there is no user
@@ -572,6 +593,11 @@ local function launchFailed(detail, exitCode)
     if useUnit() then
         lifecycleDetail = tostring(detail or "")
         inspect(false)
+    elseif systemdManaged() and unitStale() then
+        -- Direct starts keep failing: a unit may have appeared meanwhile.
+        directConfigError = exitCode == EX_CONFIG
+        lifecycleDetail = tostring(detail or "")
+        inspect(false)
     elseif exitCode == EX_CONFIG then
         directConfigError = true
         planRestart("config-error", detail, keepalive.SLOW_SECONDS)
@@ -607,7 +633,6 @@ launchDirect = function(command)
         abortForConflict()
         return
     end
-    command = pinnedInstall() or command
     local runtime = runtimeBinary(command)
     if runtime == nil then
         clearLaunch()
@@ -626,6 +651,7 @@ launchDirect = function(command)
                 return
             end
             startupDeadline = os.time() + STARTUP_TIMEOUT_SECONDS
+            ownedBy, verifyOwner = "direct", true
             enqueue("status", nil, false)
         end)
     end)
@@ -656,6 +682,7 @@ local function startNow()
     end
     local function start()
         startupStep(keepalive.START, STARTUP_PREPARE_TIMEOUT_MS, function()
+            ownedBy = "unit"
             startupDeadline = os.time() + STARTUP_TIMEOUT_SECONDS
             enqueue("status", nil, false)
         end, "state.unit_start_timed_out")
@@ -751,19 +778,20 @@ inspect = function(immediate)
         setLifecycle("not-installed", noctalia.tr("state.missing_binary"))
         return
     end
-    if not systemdManaged() or (unitMissing and os.time() - unitCheckedAt < keepalive.SLOW_SECONDS) then
+    if not systemdManaged() or (unitMissing and not unitStale()) then
         planDirect(immediate)
         return
     end
     busy = true
     local accepted = noctalia.runAsync(keepalive.SHOW, function(result)
         busy = false
-        if result.timedOut or result.exitCode ~= 0 then
-            local detail = noctalia.string.trim(tostring(result.stderr or ""))
-            setLifecycle("unit-unavailable", if detail ~= "" then detail else noctalia.tr("state.unit_query_timed_out"))
+        if result.timedOut then
+            setLifecycle("unit-unavailable", noctalia.tr("state.unit_query_timed_out"))
             schedule("inspect", os.time() + keepalive.SLOW_SECONDS)
         else
-            local unit = keepalive.parseUnit(result.stdout)
+            -- A user manager that cannot be reached (no session bus, say) is
+            -- as good as no unit: start directly, and ask again later.
+            local unit = keepalive.parseUnit(if result.exitCode ~= 0 then "LoadState=not-found" else result.stdout)
             local class = keepalive.classify(unit)
             unitCheckedAt = os.time()
             unitPath = unit.path
@@ -771,6 +799,7 @@ inspect = function(immediate)
             -- on the slow cadence in case one appears.
             unitMissing = class == "not-installed"
             if unitMissing then
+                ownedBy = "direct"
                 if directConfigError then
                     planRestart("config-error", lifecycleDetail, keepalive.SLOW_SECONDS)
                 else
@@ -785,6 +814,7 @@ inspect = function(immediate)
                 schedule("inspect", os.time() + keepalive.SLOW_SECONDS)
             elseif class == "busy" then
                 -- systemd is starting it, stopping it, or restarting it itself.
+                ownedBy = "unit"
                 setLifecycle("starting", "")
                 schedule("inspect", os.time() + keepalive.BUSY_RECHECK_SECONDS)
             elseif class == "start-limit" then
@@ -807,6 +837,32 @@ inspect = function(immediate)
         busy = false
         setLifecycle("unit-unavailable", noctalia.tr("state.failed"))
         schedule("inspect", os.time() + keepalive.SLOW_SECONDS)
+    end
+end
+
+-- One read-only look at the unit while the service answers, so the restart
+-- advice names how it is really run. Never starts or stops anything.
+probeUnit = function()
+    if unitProbing or not systemdManaged() then
+        return
+    end
+    unitProbing = true
+    local accepted = noctalia.runAsync(keepalive.SHOW, function(result)
+        unitProbing = false
+        if result.timedOut then
+            return
+        end
+        local unit = keepalive.parseUnit(if result.exitCode ~= 0 then "LoadState=not-found" else result.stdout)
+        unitCheckedAt = os.time()
+        unitPath = unit.path
+        unitMissing = keepalive.classify(unit) == "not-installed"
+        ownedBy = if not unitMissing and (unit.active == "active" or unit.active == "activating")
+            then "unit"
+            else "direct"
+        publish(table.clone(lastPublished or {}))
+    end, SYSTEMD_QUERY_TIMEOUT_MS)
+    if not accepted then
+        unitProbing = false
     end
 end
 
@@ -1025,6 +1081,12 @@ end
 
 function update()
     refreshInstall(false)
+    -- A settings change zeroes the unit check: direct starts that are waiting
+    -- (not mid-start) ask again at the next quiet moment.
+    if unitMissing and unitCheckedAt == 0 and systemdManaged() and not busy and not launching
+        and restartAt > 0 and scheduledAction == "start" and lifecycle ~= "conflict" then
+        inspect(false)
+    end
     applyInterval()
     flushAppOpen()
     if restartAt > 0 and not launching then
@@ -1045,6 +1107,7 @@ end
 function onConfigChanged()
     refreshInstall(true)
     unitCheckedAt = 0
+
     applyInterval()
     -- A new executable path may install or remove the runtime: look again.
     if TERMINAL[lifecycle] or lifecycle == "config-error" then

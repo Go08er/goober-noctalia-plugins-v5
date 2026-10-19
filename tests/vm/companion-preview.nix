@@ -319,7 +319,7 @@ pkgs.testers.runNixOSTest {
     assert panel_output is not None, "the panel is on neither output"
 
     order = machine.succeed("cat ${fixtures}/order").split()
-    assert len(order) == 13, order
+    assert len(order) == int(machine.succeed("ls ${fixtures}/*.json | wc -l")), order
     # Where the plugin looks for the app's locks, from the session's own
     # environment (HOME=/home/${testUser}, no XDG_STATE_HOME).
     lock_paths = {

@@ -1092,36 +1092,51 @@ local function installLine()
     })
 end
 
+local MISMATCH_TEXT = {
+    unit = "panel.install.mismatch_unit",
+    direct = "panel.install.mismatch_direct",
+    unknown = "panel.install.mismatch_unknown",
+}
 local KIND_TEXT = { nix = "panel.install.kind_nix", system = "panel.install.kind_system" }
 
 -- Non-blocking: the running service is from another install than the one on
 -- disk. Nothing is disabled; restarting it clears the line.
-local function mismatchLine()
+local function mismatchLines()
     if field("installMismatch") ~= true then
         return nil
     end
     local runningKind = tostring(field("installKindReported") or "")
     local found = if runningKind == "nix" then "system" else "nix"
-    local text = noctalia.tr(
-        if field("installMode") == "unit" then "panel.install.mismatch_unit" else "panel.install.mismatch_direct",
-        {
-            running = noctalia.tr(KIND_TEXT[runningKind]),
-            found = noctalia.tr(KIND_TEXT[found]),
-        }
-    )
-    local unitFile = tostring(field("installUnitPath") or "")
-    if field("installMode") == "unit" and unitFile ~= "" then
-        text = text .. " " .. noctalia.tr("panel.install.unit_path", { path = unitFile })
-    end
-    return ui.label({
-        key = "install-mismatch",
-        text = text,
-        fontSize = 10,
-        color = "on_surface_variant",
-        maxLines = 3,
-        paddingH = 12,
-        paddingV = 2,
+    local mode = tostring(field("installMode") or "")
+    local text = noctalia.tr(MISMATCH_TEXT[mode] or MISMATCH_TEXT.unknown, {
+        running = noctalia.tr(KIND_TEXT[runningKind]),
+        found = noctalia.tr(KIND_TEXT[found]),
     })
+    local nodes = {
+        ui.label({
+            key = "install-mismatch",
+            text = text,
+            fontSize = 10,
+            color = "on_surface_variant",
+            maxLines = 4,
+            paddingH = 12,
+            paddingV = 2,
+        }),
+    }
+    -- The unit file has a line of its own, so it never pushes the command out.
+    local unitFile = tostring(field("installUnitPath") or "")
+    if mode == "unit" and unitFile ~= "" then
+        table.insert(nodes, ui.label({
+            key = "install-unit-path",
+            text = noctalia.tr("panel.install.unit_path", { path = unitFile }),
+            fontSize = 10,
+            color = "on_surface_variant",
+            maxLines = 2,
+            paddingH = 12,
+            paddingV = 2,
+        }))
+    end
+    return nodes
 end
 
 local function withInstallLine(nodes)
@@ -1129,9 +1144,8 @@ local function withInstallLine(nodes)
     if line ~= nil then
         table.insert(nodes, line)
     end
-    local mismatch = mismatchLine()
-    if mismatch ~= nil then
-        table.insert(nodes, mismatch)
+    for _, node in ipairs(mismatchLines() or {}) do
+        table.insert(nodes, node)
     end
     return nodes
 end
