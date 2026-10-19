@@ -954,6 +954,33 @@ class PanelFixtureMatrix(unittest.TestCase):
         checks = "keyed('banner-install-conflict')"
         self.present("panel.luau", live, menu, checks, PANEL_OPEN)
 
+    def test_reported_install_kind_and_mismatch_notice(self) -> None:
+        menu = "{ playlists = {}, displays = {}, error = '' }"
+        # A development build has its own wording; the mismatch line is
+        # separate, quiet and never an error banner.
+        for kind, words, mismatch in (
+            ("source", "Development build", False),
+            ("nix", "Installed with Nix", True),
+            ("system", "Installed as a system package", True),
+        ):
+            state = (
+                f"{{ running = true, lifecycle = 'running', installKind = '{kind}', installKindReported = '{kind}',"
+                f" installConflict = false, installMismatch = {str(mismatch).lower()} }}"
+            )
+            checks = f"""
+            assert(hasText('{words}'), 'text {kind}')
+            assert(({str(mismatch).lower()}) == (#all(function(node) return node.props.key == 'install-mismatch' end) > 0), 'mismatch {kind}')
+            if {str(mismatch).lower()} then assert(anyTextContains('different install'), 'notice') end
+            assert(#all(function(node) return node.props.key == 'banner-install-conflict' end) == 0, 'banner')
+            """
+            self.present("panel.luau", state, menu, checks, PANEL_OPEN)
+        # The notice blocks nothing: the transport and playlists stay.
+        state = (
+            "{ running = true, lifecycle = 'running', installKind = 'nix', installKindReported = 'nix',"
+            " installConflict = false, installMismatch = true }"
+        )
+        self.present("panel.luau", state, menu, "assert(#all(function(node) return node.props.key == 'install-mismatch' end) == 1)", PANEL_OPEN)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -222,6 +222,8 @@ class ThinClientContract(unittest.TestCase):
             "panel.life.conflict",
             "panel.install.nix",
             "panel.install.system",
+            "panel.install.source",
+            "panel.install.mismatch",
             "panel.summary.conflict",
             "widget.conflict",
             "panel.life.config_error_detail",
@@ -814,6 +816,87 @@ class ThinClientContract(unittest.TestCase):
             if calls[last].callback ~= nil and not calls[last].answered then complete(down) end
             assert(published().installConflict == false and published().installKind == "nix")
             assert(count("systemctl --user show") >= 1, "the runtime was not inspected after the conflict ended")
+            """,
+            ("/home/tester/.nix-profile/bin/wall-in-one", "/usr/bin/wall-in-one"),
+            packaged=True,
+        )
+
+    def test_reported_install_kind_wins_for_display(self) -> None:
+        # (path files, reported install_kind, shown kind, reported, mismatch)
+        nix = ("/home/tester/.nix-profile/bin/wall-in-one",)
+        system = ("/usr/bin/wall-in-one",)
+        cases = (
+            (system, '"nix"', "nix", "nix", True),
+            (nix, '"system"', "system", "system", True),
+            (nix, '"nix"', "nix", "nix", False),
+            (system, '"source"', "source", "source", False),
+            ((), '"source"', "source", "source", False),
+            # No path hit at all: the report still shows, with nothing to mismatch.
+            ((), '"nix"', "nix", "nix", False),
+            # A 0.3 service has no key; an unknown or mistyped value is ignored.
+            (system, "nil", "system", "", False),
+            (nix, '"flatpak"', "nix", "", False),
+            (nix, '""', "nix", "", False),
+            (system, "7", "system", "", False),
+        )
+        for files, reported, shown, kind, mismatch in cases:
+            with self.subTest(files=files, reported=reported):
+                self.run_service_case(
+                    f"""
+                    fixtureStatus.install_kind = {reported}
+                    expect("ctl status")
+                    complete(healthy)
+                    assert(published().running == true)
+                    assert(published().installKind == "{shown}", tostring(published().installKind))
+                    assert(published().installKindReported == "{kind}", tostring(published().installKindReported))
+                    assert(published().installMismatch == {str(mismatch).lower()})
+                    assert(published().installConflict == false)
+                    """,
+                    files,
+                    packaged=True,
+                )
+
+    def test_reported_kind_resets_when_the_service_stops(self) -> None:
+        self.run_service_case(
+            r"""
+            fixtureStatus.install_kind = "nix"
+            complete(healthy)
+            assert(published().installKindReported == "nix" and published().installMismatch == true)
+            onIpc("refresh", nil)
+            complete(down)
+            -- Not running: back to path detection, with no stale mismatch.
+            assert(published().installKindReported == "" and published().installMismatch == false)
+            assert(published().installKind == "system")
+            """,
+            ("/usr/bin/wall-in-one",),
+            packaged=True,
+        )
+
+    def test_conflict_still_blocks_when_the_service_reports_a_kind(self) -> None:
+        self.run_service_case(
+            r"""
+            fixtureStatus.install_kind = "nix"
+            expect("ctl status")
+            complete(healthy)
+            assert(published().running == true)
+            assert(published().installKind == "nix" and published().installKindReported == "nix")
+            assert(published().installConflict == true, "a reported kind cleared the conflict")
+            assert(published().installMismatch == false)
+            local sent = #calls
+            onIpc("next", nil)
+            onIpc("launch", nil)
+            onIpc("open-app", "browse")
+            assert(#calls == sent, "a conflict let a command through")
+            assert(published().error ~= "")
+            -- Down again: still a conflict, still no start of any kind.
+            onIpc("refresh", nil)
+            complete(down)
+            assert(published().lifecycle == "conflict" and published().installKindReported == "")
+            for _ = 1, 8 do tick(400) end
+            for _, call in ipairs(calls) do
+                assert(not string.find(call.command, "systemctl", 1, true), call.command)
+                assert(not string.find(call.command, "--wait-for-config", 1, true), call.command)
+            end
             """,
             ("/home/tester/.nix-profile/bin/wall-in-one", "/usr/bin/wall-in-one"),
             packaged=True,
