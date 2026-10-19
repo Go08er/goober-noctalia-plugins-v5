@@ -46,7 +46,17 @@ local function running()
 end
 
 local function starting()
-    return field("launching") == true
+    return field("launching") == true and field("lifecycle") ~= "conflict"
+end
+
+-- Two installs: the controls would only report an error, so they are off.
+local function conflicted()
+    return field("installConflict") == true
+end
+
+-- The transport and playlists act only on a running service with one install.
+local function controlsLive()
+    return running() and not conflicted()
 end
 
 local function stale()
@@ -625,7 +635,10 @@ local function banners()
             key = "install-conflict",
             glyph = "alert-triangle",
             tone = "error",
-            message = noctalia.tr("panel.banner.install_conflict"),
+            message = noctalia.tr("panel.banner.install_conflict", {
+                nix = tostring(field("installNix") or ""),
+                system = tostring(field("installSystem") or ""),
+            }),
             action = noctalia.tr("panel.banner.refresh"),
             run = function()
                 send("status", nil)
@@ -736,7 +749,7 @@ local function transportButton(key, glyph, tooltip, enabled, on, onClick)
 end
 
 local function transportRow()
-    local live = running()
+    local live = controlsLive()
     local playback, shuffleOn, cycleOn = scopedModes()
     local glyph, tooltip, verb = "player-play", "panel.transport.resume", "play"
     if live and playback == "playing" then
@@ -800,16 +813,16 @@ local function moreActions()
         })
     end
     local items = {
-        item("random", noctalia.tr("panel.more.random"), "dice", true, function()
+        item("random", noctalia.tr("panel.more.random"), "dice", controlsLive(), function()
             act("random")
         end),
-        item("stop", noctalia.tr("panel.more.stop"), "player-stop", playback ~= "stopped", function()
+        item("stop", noctalia.tr("panel.more.stop"), "player-stop", controlsLive() and playback ~= "stopped", function()
             act("stop")
         end),
     }
     if field("cycleSource") == "manual" or field("cycleSource") == "mixed"
         or field("shuffleSource") == "manual" or field("shuffleSource") == "mixed" then
-        table.insert(items, item("defaults", noctalia.tr("panel.more.app_defaults"), "restore", true, function()
+        table.insert(items, item("defaults", noctalia.tr("panel.more.app_defaults"), "restore", controlsLive(), function()
             act("cycle", "default")
             act("shuffle", "default")
         end))
@@ -829,7 +842,7 @@ local function playlistRows()
         }))
         return rows
     end
-    local live = running()
+    local live = controlsLive()
     local separate = perDisplay()
     for _, playlist in ipairs(list) do
         local id = tostring(playlist.id or "")
@@ -895,7 +908,7 @@ end
 
 openPlaylistMenu = function(playlist)
     local id = tostring(playlist.id or "")
-    local live = running()
+    local live = controlsLive()
     local items = { { kind = "header", label = tostring(playlist.name or "") } }
     if perDisplay() then
         table.insert(items, menuItem("play|", noctalia.tr("panel.menu.play_all"), live))
@@ -914,7 +927,7 @@ end
 
 openDisplayMenu = function(display, label)
     local connector = tostring(display.connector or "")
-    local live = running()
+    local live = controlsLive()
     local items = {
         { kind = "header", label = if connector ~= "" and perDisplay() then displayTitle(connector) else label },
         if display.playbackState == "playing"
@@ -1066,7 +1079,7 @@ local INSTALL_TEXT = {
 -- The kind of install, as a quiet line under the links; nothing when unknown.
 local function installLine()
     local kind = tostring(field("installKind") or "")
-    if INSTALL_TEXT[kind] == nil then
+    if conflicted() or INSTALL_TEXT[kind] == nil then
         return nil
     end
     return ui.label({
@@ -1079,15 +1092,30 @@ local function installLine()
     })
 end
 
+local KIND_TEXT = { nix = "panel.install.kind_nix", system = "panel.install.kind_system" }
+
 -- Non-blocking: the running service is from another install than the one on
 -- disk. Nothing is disabled; restarting it clears the line.
 local function mismatchLine()
     if field("installMismatch") ~= true then
         return nil
     end
+    local runningKind = tostring(field("installKindReported") or "")
+    local found = if runningKind == "nix" then "system" else "nix"
+    local text = noctalia.tr(
+        if field("installMode") == "unit" then "panel.install.mismatch_unit" else "panel.install.mismatch_direct",
+        {
+            running = noctalia.tr(KIND_TEXT[runningKind]),
+            found = noctalia.tr(KIND_TEXT[found]),
+        }
+    )
+    local unitFile = tostring(field("installUnitPath") or "")
+    if field("installMode") == "unit" and unitFile ~= "" then
+        text = text .. " " .. noctalia.tr("panel.install.unit_path", { path = unitFile })
+    end
     return ui.label({
         key = "install-mismatch",
-        text = noctalia.tr("panel.install.mismatch"),
+        text = text,
         fontSize = 10,
         color = "on_surface_variant",
         maxLines = 3,

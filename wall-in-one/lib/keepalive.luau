@@ -29,7 +29,7 @@ M.HEALTHY_RESET_SECONDS = 120
 
 M.UNIT = "wall-in-one.service"
 M.SHOW = "systemctl --user show wall-in-one.service -p LoadState -p ActiveState -p SubState"
-    .. " -p Result -p ExecMainStatus -p ExecStartPre"
+    .. " -p Result -p ExecMainStatus -p ExecStartPre -p FragmentPath"
 M.START = "systemctl --user start wall-in-one.service"
 M.RESET_FAILED = "systemctl --user reset-failed wall-in-one.service"
 
@@ -42,7 +42,7 @@ end
 -- `systemctl show` Key=Value lines. Exit statuses of both ExecStartPre
 -- commands are collected: a preflight failure leaves ExecMainStatus at 0.
 function M.parseUnit(text)
-    local unit = { load = "", active = "", sub = "", result = "", mainStatus = 0, preStatus = {} }
+    local unit = { load = "", active = "", sub = "", result = "", mainStatus = 0, preStatus = {}, path = "" }
     for line in string.gmatch(tostring(text or ""), "[^\n]+") do
         local key, value = string.match(line, "^(%w+)=(.*)$")
         if key == "LoadState" then
@@ -53,6 +53,8 @@ function M.parseUnit(text)
             unit.sub = value
         elseif key == "Result" then
             unit.result = value
+        elseif key == "FragmentPath" then
+            unit.path = value
         elseif key == "ExecMainStatus" then
             unit.mainStatus = tonumber(value) or 0
         elseif key == "ExecStartPre" then
@@ -65,7 +67,7 @@ function M.parseUnit(text)
 end
 
 -- One of:
---   "not-installed"     no user unit; the plugin does not start one
+--   "not-installed"     no user unit; the service falls back to a direct start
 --   "disabled"          the unit is masked
 --   "unit-unavailable"  any other load state
 --   "busy"              systemd is starting, stopping or restarting it

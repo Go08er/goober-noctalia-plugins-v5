@@ -3,7 +3,10 @@
 -- package (the Arch package, or any other native one). Pure and read-only:
 -- it only asks whether known files exist.
 --
--- Noctalia's plugin API cannot resolve symlinks, so the location decides.
+-- This module cannot resolve symlinks (it only asks whether files exist), so
+-- the location decides. `/usr/local/bin` is deliberately not a system
+-- location: distribution packages never install there, so a file in it is a
+-- hand-made link or a source install, and counting it caused false conflicts.
 -- Every Nix profile entry is one kind, so two profile links to the same store
 -- path are one install by construction. Having both kinds is a conflict: the
 -- user must keep one.
@@ -21,7 +24,6 @@ M.NIX = {
 }
 M.SYSTEM = {
     "/usr/bin/wall-in-one",
-    "/usr/local/bin/wall-in-one",
 }
 
 -- Looking again is a handful of file checks, but still not worth doing on
@@ -54,7 +56,15 @@ end
 
 -- { kind = "nix" | "system" | "unknown", conflict, nix, system }. `unknown`
 -- means no known location holds it (a PATH-only install, say) or both do.
-function M.detect(getenv, exists)
+function M.detect(rawGetenv, exists)
+    -- A session without USER (some service managers) still has LOGNAME.
+    local function getenv(name)
+        local value = rawGetenv(name)
+        if name == "USER" and (value == nil or value == "") then
+            return rawGetenv("LOGNAME")
+        end
+        return value
+    end
     local nix = firstExisting(M.NIX, getenv, exists)
     local system = firstExisting(M.SYSTEM, getenv, exists)
     local kind = if nix ~= nil and system == nil then "nix"
@@ -74,6 +84,9 @@ function M.classifyPath(path)
     end
     if string.find(text, "/.nix-profile/", 1, true) ~= nil or string.find(text, "/nix/profile/", 1, true) ~= nil then
         return "nix"
+    end
+    if string.sub(text, 1, #"/usr/local/") == "/usr/local/" then
+        return "unknown"
     end
     if string.sub(text, 1, #"/usr/") == "/usr/" then
         return "system"

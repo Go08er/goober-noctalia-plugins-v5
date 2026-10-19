@@ -29,7 +29,12 @@ local function running()
 end
 
 local function starting()
-    return type(state) == "table" and state.launching == true
+    return type(state) == "table" and state.launching == true and state.lifecycle ~= "conflict"
+end
+
+-- Two installs: said in the bar even while the service still answers.
+local function conflicted()
+    return type(state) == "table" and state.installConflict == true
 end
 
 local function shorten(value)
@@ -106,6 +111,9 @@ local function lifecycleText()
     if starting() then
         return noctalia.tr("widget.starting")
     end
+    if conflicted() then
+        return noctalia.tr("widget.conflict")
+    end
     local key = LIFECYCLE_TEXT[if type(state) == "table" then tostring(state.lifecycle or "") else ""]
     return noctalia.tr(key or "widget.stopped")
 end
@@ -128,6 +136,9 @@ local function tooltip()
     end
 
     local lines = { noctalia.tr("widget.title") }
+    if conflicted() then
+        table.insert(lines, noctalia.tr("panel.life.conflict"))
+    end
     for _, line in ipairs(nowLines()) do
         table.insert(lines, line)
     end
@@ -157,6 +168,8 @@ local function render()
 
     local text = if type(state) == "table" and state.stale == true
         then noctalia.tr("widget.status_unavailable")
+        elseif conflicted()
+        then noctalia.tr("widget.conflict")
         elseif running()
         then shorten(tostring(state.showing or ""))
         else lifecycleText()

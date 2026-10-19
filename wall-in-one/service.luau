@@ -101,8 +101,14 @@ local nextPollAt = 0
 -- a settings change and every few minutes, never per poll.
 local install = { kind = "unknown", conflict = false, nix = nil, system = nil }
 local installCheckedAt = 0
+-- Whether the user manager can see wall-in-one.service. A Nix profile on a
+-- distribution that does not link it into systemd's search path has none, and
+-- the service is then started directly. Re-asked on the slow cadence.
+local unitMissing = false
+local unitCheckedAt = 0
+local unitPath = ""
 local appOpen = { inFlight = false, settleUntil = 0, pending = nil, last = nil }
-local invoke, pump, applyInterval, launchDirect, enqueue, inspect, openApp
+local invoke, pump, applyInterval, launchDirect, enqueue, inspect, openApp, useUnit
 
 -- A widget can load before this service does. Clear the handshake so early
 -- clicks queue instead of vanishing.
@@ -185,6 +191,10 @@ local function publish(state)
         installKindReported = reported,
         installMismatch = (reported == "nix" or reported == "system")
             and (install.kind == "nix" or install.kind == "system") and reported ~= install.kind,
+        -- "unit" when a systemd user unit owns the service, "direct" when this
+        -- companion starts it; `installUnitPath` is that unit's file, if known.
+        installMode = if useUnit ~= nil and useUnit() then "unit" else "direct",
+        installUnitPath = unitPath,
         installConflict = install.conflict,
         installNix = install.nix or "",
         installSystem = install.system or "",
@@ -409,7 +419,9 @@ end
 local function setLifecycle(name, detail)
     lifecycle = name
     lifecycleDetail = tostring(detail or "")
-    publish(table.clone(lastPublished or {}))
+    local state = table.clone(lastPublished or {})
+    state.launching = launching
+    publish(state)
 end
 
 local function schedule(action, at, reset)
@@ -447,6 +459,15 @@ local function conflictDetail()
     return noctalia.tr("state.install_conflict", { nix = install.nix or "", system = install.system or "" })
 end
 
+-- A conflict found while a start is under way ends that start: the chained
+-- steps never run, "Starting..." and the fast poll stop, and the conflict shows.
+local function abortForConflict()
+    pendingAfterLaunch = nil
+    clearLaunch()
+    cancelSchedule()
+    setLifecycle("conflict", conflictDetail())
+end
+
 -- Looks for installs again when due (or `force`d), and reacts if the answer
 -- changed. A conflict stops all scheduled starts; its end resumes them.
 local function refreshInstall(force)
@@ -473,8 +494,7 @@ local function refreshInstall(force)
     end
     if install.conflict then
         if lifecycle ~= "running" then
-            cancelSchedule()
-            setLifecycle("conflict", conflictDetail())
+            abortForConflict()
         else
             publish(table.clone(lastPublished or {}))
         end
@@ -489,6 +509,26 @@ end
 
 local function systemdManaged()
     return configuredOverride() == "" and noctalia.commandExists("systemctl")
+end
+
+-- A user unit owns the service only when systemd is usable, no executable is
+-- set, and the unit exists. Otherwise this companion starts it directly.
+useUnit = function()
+    return systemdManaged() and not unitMissing
+end
+
+-- With exactly one install found, its own directory supplies both binaries,
+-- not whichever comes first on PATH.
+local function pinnedInstall()
+    if configuredOverride() ~= "" or install.conflict then
+        return nil
+    end
+    local path = if install.kind == "nix" then install.nix elseif install.kind == "system" then install.system else nil
+    if path == nil then
+        return nil
+    end
+    local sibling = string.gsub(path, "wall%-in%-one$", "wall-in-one-service")
+    return if sibling ~= path and noctalia.fileExists(sibling) then path else nil
 end
 
 -- The standalone Rust runtime is what should be started when there is no user
@@ -522,10 +562,14 @@ end
 -- A start that did not produce a running runtime. systemd knows why; a
 -- direct runtime's preflight exit status says so itself.
 local function launchFailed(detail, exitCode)
+    if install.conflict then
+        abortForConflict()
+        return
+    end
     table.clear(queue)
     clearLaunch()
     publishStopped("")
-    if systemdManaged() then
+    if useUnit() then
         lifecycleDetail = tostring(detail or "")
         inspect(false)
     elseif exitCode == EX_CONFIG then
@@ -545,6 +589,8 @@ local function startupStep(command, timeout, nextStep, timeoutKey)
         elseif result.exitCode ~= 0 then
             local detail = noctalia.string.trim(tostring(result.stderr or ""))
             launchFailed(if detail ~= "" then detail else noctalia.tr("state.launch_failed"), result.exitCode)
+        elseif install.conflict then
+            abortForConflict()
         else
             nextStep(result)
         end
@@ -558,11 +604,10 @@ end
 
 launchDirect = function(command)
     if install.conflict then
-        clearLaunch()
-        cancelSchedule()
-        setLifecycle("conflict", conflictDetail())
+        abortForConflict()
         return
     end
+    command = pinnedInstall() or command
     local runtime = runtimeBinary(command)
     if runtime == nil then
         clearLaunch()
@@ -605,7 +650,7 @@ local function startNow()
     applyInterval()
     lifecycle, lifecycleDetail = "starting", ""
     publish({ launching = true })
-    if not systemdManaged() then
+    if not useUnit() then
         launchDirect(command)
         return
     end
@@ -679,6 +724,18 @@ end
 
 local TERMINAL = { ["not-installed"] = true, disabled = true, ["unit-unavailable"] = true }
 
+-- A runtime with no unit to own it has no supervisor but this plugin.
+local function planDirect(immediate)
+    if directConfigError then
+        planRestart("config-error", lifecycleDetail, keepalive.SLOW_SECONDS)
+    else
+        planRestart("restarting", lifecycleDetail, if immediate then 0 else keepalive.delay(failures))
+    end
+    if immediate and restartAt > 0 and restartAt <= os.time() and not busy then
+        runScheduled()
+    end
+end
+
 -- Decides what a runtime that is not answering needs. `immediate` starts a
 -- stopped runtime now (plugin load, an explicit launch) instead of after the
 -- backoff delay.
@@ -694,16 +751,8 @@ inspect = function(immediate)
         setLifecycle("not-installed", noctalia.tr("state.missing_binary"))
         return
     end
-    if not systemdManaged() then
-        -- A direct runtime has no supervisor but this plugin.
-        if directConfigError then
-            planRestart("config-error", lifecycleDetail, keepalive.SLOW_SECONDS)
-        else
-            planRestart("restarting", lifecycleDetail, if immediate then 0 else keepalive.delay(failures))
-        end
-        if immediate and restartAt > 0 and restartAt <= os.time() and not busy then
-            runScheduled()
-        end
+    if not systemdManaged() or (unitMissing and os.time() - unitCheckedAt < keepalive.SLOW_SECONDS) then
+        planDirect(immediate)
         return
     end
     busy = true
@@ -716,7 +765,18 @@ inspect = function(immediate)
         else
             local unit = keepalive.parseUnit(result.stdout)
             local class = keepalive.classify(unit)
-            if TERMINAL[class] then
+            unitCheckedAt = os.time()
+            unitPath = unit.path
+            -- No user unit at all: start the service directly, and ask again
+            -- on the slow cadence in case one appears.
+            unitMissing = class == "not-installed"
+            if unitMissing then
+                if directConfigError then
+                    planRestart("config-error", lifecycleDetail, keepalive.SLOW_SECONDS)
+                else
+                    planRestart("restarting", lifecycleDetail, if immediate then 0 else keepalive.delay(failures))
+                end
+            elseif TERMINAL[class] then
                 -- Not installed or disabled by the user: say so, never start.
                 -- Look again now and then in case that changes.
                 setLifecycle(class, if class == "unit-unavailable"
@@ -804,7 +864,12 @@ local function finish(job, result)
             replayQueuedAt = os.time()
         end
         if lifecycle == "running" or lifecycle == "checking" then
-            lifecycle = "restarting"
+            -- Under a conflict nothing restarts, so never say it will.
+            if install.conflict then
+                lifecycle, lifecycleDetail = "conflict", conflictDetail()
+            else
+                lifecycle = "restarting"
+            end
         end
         publishStopped("")
         -- An attempt already planned stands; only a fresh outage is inspected.
@@ -895,7 +960,7 @@ invoke = function(job)
     -- With two installs, only reading the status is allowed: any other verb
     -- could start, restart or reconfigure the wrong one.
     if install.conflict and job.verb ~= "status" then
-        if job.verb ~= "launch" and job.verb ~= "health-sync" then
+        if job.verb ~= "health-sync" then
             publishActionError(conflictDetail())
         end
         return
@@ -979,6 +1044,7 @@ end
 
 function onConfigChanged()
     refreshInstall(true)
+    unitCheckedAt = 0
     applyInterval()
     -- A new executable path may install or remove the runtime: look again.
     if TERMINAL[lifecycle] or lifecycle == "config-error" then
@@ -990,8 +1056,17 @@ function onConfigChanged()
     end
 end
 
+-- Pressing Refresh while the installs conflict looks at them again at once;
+-- the panel sends a status each time it opens, so not on every status.
+local function recheckIfConflicted(verb)
+    if verb == "status" and install.conflict then
+        refreshInstall(true)
+    end
+end
+
 function onIpc(event, payload)
     local verb = if event == "refresh" then "status" else tostring(event)
+    recheckIfConflicted(verb)
     local argument = if type(payload) == "table" then payload.argument else payload
     enqueue(verb, if argument ~= nil then tostring(argument) else nil)
 end
@@ -1002,6 +1077,7 @@ end
 
 noctalia.state.watch(COMMAND_KEY, function(command)
     if type(command) == "table" and type(command.verb) == "string" then
+        recheckIfConflicted(command.verb)
         enqueue(
             command.verb,
             if command.argument ~= nil then tostring(command.argument) else nil,

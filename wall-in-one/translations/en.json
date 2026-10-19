@@ -20,7 +20,7 @@
       "skipped_many": "{count} wallpapers are being skipped after playback problems",
       "skipped_one": "1 wallpaper is being skipped after a playback problem",
       "stale": "Status unavailable, showing the last known state",
-      "install_conflict": "Wall-in-One is installed with Nix and as a system package. Remove one; actions are off until then."
+      "install_conflict": "Wall-in-One is installed with Nix ({nix}) and as a system package ({system}). Remove one, or set the Executable in the plugin settings. Actions are off until then."
     },
     "card": {
       "last_stays": "Your last wallpaper stays on screen",
@@ -126,7 +126,11 @@
       "nix": "Installed with Nix",
       "system": "Installed as a system package",
       "source": "Development build",
-      "mismatch": "The running service is from a different install than the one found. Restart it to use the installed one."
+      "kind_nix": "Nix",
+      "kind_system": "system package",
+      "mismatch_unit": "The running service is from your {running} install, but the {found} install is the one found. Restart it with: systemctl --user restart wall-in-one.service",
+      "mismatch_direct": "The running service is from your {running} install, but the {found} install is the one found. Restart it with: wall-in-one ctl quit (this plugin then starts the installed one).",
+      "unit_path": "Unit file: {path}"
     }
   },
   "reason": {
@@ -139,7 +143,7 @@
   },
   "settings": {
     "binary": {
-      "description": "Full path to the wall-in-one executable. Leave empty to use the one on PATH. Setting it skips the check for a Nix and a system install side by side.",
+      "description": "Full path to the wall-in-one executable. Leave empty to use the one on PATH. Setting it makes the companion start the service directly instead of through the wall-in-one.service user unit; disable that unit if it is enabled, or systemd and the companion may both restart it. It also skips the check for a Nix and a system install side by side.",
       "label": "Executable"
     },
     "colors": {
@@ -175,7 +179,7 @@
     "missing_binary": "wall-in-one was not found. Install it, or set the executable path in the plugin settings.",
     "missing_runtime": "wall-in-one-service was not found. Update the Wall-in-One app package.",
     "timed_out": "Wall-in-One did not answer its control socket in time.",
-    "install_conflict": "Wall-in-One is installed with Nix ({nix}) and as a system package ({system}). Keep one and remove the other. Nothing is started until then."
+    "install_conflict": "Wall-in-One is installed with Nix ({nix}) and as a system package ({system}). Keep one and remove the other, or set the Executable in the plugin settings (that starts the service directly, so disable the wall-in-one.service user unit first). Nothing is started until then."
   },
   "widget": {
     "cannot_start": "Can't start",
