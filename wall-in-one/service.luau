@@ -120,6 +120,7 @@ local probeAttemptAt = 0
 -- more than the unit's own RestartSec apart, so a manager that is merely
 -- re-executing never makes a second runtime.
 local noManagerSince = 0
+local transientFailures = 0
 -- Set when a direct start has just been accepted: the next successful status
 -- asks the unit once whether it, not this start, is what answered.
 local verifyOwner = false
@@ -779,12 +780,15 @@ local function userManagerMissing(immediate, detail)
     local function decide(socketPresent)
         if socketPresent then
             noManagerSince = 0
+            transientFailures += 1
             setLifecycle("unit-unavailable", detail)
-            schedule("inspect", os.time() + keepalive.BUSY_RECHECK_SECONDS)
+            schedule("inspect", os.time() + (if transientFailures <= keepalive.TRANSIENT_FAST_ATTEMPTS
+                then keepalive.BUSY_RECHECK_SECONDS
+                else keepalive.SLOW_SECONDS))
             return
         end
         local now = os.time()
-        if noManagerSince == 0 then
+        if noManagerSince == 0 or now - noManagerSince > keepalive.NO_MANAGER_WINDOW_SECONDS then
             noManagerSince = now
         end
         if now - noManagerSince > keepalive.NO_MANAGER_GAP_SECONDS then
@@ -803,7 +807,8 @@ local function userManagerMissing(immediate, detail)
     busy = true
     local accepted = noctalia.runAsync("test -S " .. shellQuote(runtimeDir .. "/systemd/private"), function(result)
         busy = false
-        decide(not result.timedOut and result.exitCode == 0)
+        -- A timeout proves nothing about the socket: treat it as present.
+        decide(result.timedOut or result.exitCode == 0)
         pump()
     end, SYSTEMD_QUERY_TIMEOUT_MS)
     if not accepted then
@@ -853,7 +858,7 @@ inspect = function(immediate)
             local detail = noctalia.string.trim(tostring(result.stderr or ""))
             userManagerMissing(immediate, if detail ~= "" then detail else noctalia.tr("state.failed"))
         else
-            noManagerSince = 0
+            noManagerSince, transientFailures = 0, 0
             local unit = keepalive.parseUnit(result.stdout)
             local class = keepalive.classify(unit)
             unitCheckedAt = os.time()
@@ -936,6 +941,7 @@ local function running()
     if os.time() - healthySince >= keepalive.HEALTHY_RESET_SECONDS then
         failures = 0
     end
+    noManagerSince, transientFailures = 0, 0
     if lifecycle ~= "running" then
         cancelSchedule()
         lifecycle, lifecycleDetail = "running", ""

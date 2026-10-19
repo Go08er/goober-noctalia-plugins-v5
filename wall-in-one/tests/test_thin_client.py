@@ -1337,6 +1337,75 @@ class ThinClientContract(unittest.TestCase):
             packaged=True,
         )
 
+    def test_a_failing_show_with_the_socket_present_backs_off(self) -> None:
+        # A stale socket file or a manager that keeps refusing: 2 s rechecks
+        # for the first ~30 s, then every 5 minutes; nothing is ever started.
+        self.run_service_case(
+            self.DRIVE + r"""
+            socketPresent = true
+            local busError = BUS
+            expect("ctl status")
+            complete(down)
+            complete(busError)
+            drive(function() return busError end, 120)   -- 600 s
+            local spawned = count("systemctl --user show") + count("test -S")
+            assert(spawned <= 60, spawned .. " show/test processes in 10 min")
+            assert(count("--service-startup-prepare") == 0)
+            -- A successful show starts the fast count again.
+            assert(published().lifecycle == "unit-unavailable", published().lifecycle)
+            """.replace("BUS", self.BUS_ERROR),
+            (self.NIX_BIN, self.NIX_BIN + "-service"),
+            packaged=True,
+        )
+
+    def test_an_old_or_timed_out_sighting_does_not_start_a_direct_runtime(self) -> None:
+        # One sighting long before the second is not "two": the window is 60 s.
+        self.run_service_case(
+            self.DRIVE + r"""
+            local busError = BUS
+            expect("ctl status")
+            complete(down)
+            complete(busError)
+            expect("test -S")
+            complete({ timedOut=false, exitCode=1, stdout="", stderr="" })
+            assert(count("--service-startup-prepare") == 0)
+            -- The runtime comes back (a sighting is forgotten when it runs)...
+            tick(1)
+            if ran("ctl status") and not calls[#calls].answered then complete(healthy) end
+            tick(300)
+            if ran("ctl status") and not calls[#calls].answered then complete(down) end
+            expect("systemctl --user show")
+            complete(busError)
+            expect("test -S")
+            complete({ timedOut=false, exitCode=1, stdout="", stderr="" })
+            assert(count("--service-startup-prepare") == 0, "an old sighting counted as the first of two")
+            """.replace("BUS", self.BUS_ERROR),
+            (self.NIX_BIN, self.NIX_BIN + "-service"),
+            packaged=True,
+        )
+        # A timed-out socket test proves nothing: transient, no direct start.
+        self.run_service_case(
+            self.DRIVE + r"""
+            local busError = BUS
+            expect("ctl status")
+            complete(down)
+            complete(busError)
+            expect("test -S")
+            complete({ timedOut=true, exitCode=-1, stdout="", stderr="" })
+            assert(published().lifecycle == "unit-unavailable", published().lifecycle)
+            for _ = 1, 3 do
+                tick(3)
+                if ran("systemctl --user show") and not calls[#calls].answered then complete(busError) end
+                if ran("test -S") and not calls[#calls].answered then
+                    complete({ timedOut=true, exitCode=-1, stdout="", stderr="" })
+                end
+            end
+            assert(count("--service-startup-prepare") == 0, "a test -S timeout counted as no socket")
+            """.replace("BUS", self.BUS_ERROR),
+            (self.NIX_BIN, self.NIX_BIN + "-service"),
+            packaged=True,
+        )
+
     def test_a_failed_read_only_probe_does_not_decide_the_next_start(self) -> None:
         self.run_service_case(
             self.DRIVE + r"""

@@ -28,6 +28,12 @@ M.BUSY_RECHECK_SECONDS = 2
 -- apart, before a direct start: a manager re-executing is not an absence.
 M.NO_MANAGER_GAP_SECONDS = 5
 M.NO_MANAGER_RECHECK_SECONDS = 6
+-- The second sighting must follow the first within this window.
+M.NO_MANAGER_WINDOW_SECONDS = 60
+-- A failing `systemctl` with the manager socket present is rechecked every
+-- BUSY_RECHECK_SECONDS this many times (about 30 s, outlasting a re-exec),
+-- then only every SLOW_SECONDS. A successful `show` starts the count again.
+M.TRANSIENT_FAST_ATTEMPTS = 15
 -- A runtime that stays up this long resets the backoff.
 M.HEALTHY_RESET_SECONDS = 120
 

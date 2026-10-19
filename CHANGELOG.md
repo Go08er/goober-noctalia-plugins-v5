@@ -43,7 +43,11 @@ the same for both.
   while the user manager's socket exists is treated as temporary and never
   starts a second runtime. The read of the unit made while the service runs
   only learns who runs it (only an `active` unit counts) and never decides a
-  start; it is tried at most every 5 minutes even when it times out. A running service is never
+  start; it is tried at most every 5 minutes even when it times out.
+  A failing `systemctl` with the manager socket present is rechecked every 2 s
+  for about 30 s, then every 5 minutes. "No user manager" needs two sightings
+  within 60 s of each other, a timed-out socket test counts as present, and a
+  running service forgets an earlier sighting. A running service is never
   restarted because a unit appeared.
 - With exactly one install found, every command and the direct start use that
   install's binaries, even when its directory is not on `PATH`, instead of
