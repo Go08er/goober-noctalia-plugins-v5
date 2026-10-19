@@ -15,16 +15,32 @@ the same for both.
   ("Installed with Nix" or "Installed as a system package") as a quiet line
   under the panel's footer links. It is also published as `installKind`
   ("nix", "system" or "unknown"). It looks for `wall-in-one` in the Nix profile
-  locations and in `/usr/bin` and `/usr/local/bin`, only by checking that the
-  files exist. Several Nix profile links count as one Nix install.
+  locations and in `/usr/bin`, only by checking that the files exist.
+  `/usr/local/bin` does not count as a system package (distributions never
+  install there; a link into a Nix profile used to cause a false conflict).
+  Several Nix profile links count as one Nix install. `LOGNAME` stands in for
+  an unset `USER` when looking in `/etc/profiles/per-user`.
 - Both installed on one machine is an error. The panel and the bar say
-  "Wall-in-One is installed twice" and name both paths, and the companion
-  starts and restarts nothing and sends no commands except the read-only
-  status. Remove one install; the companion notices within a minute.
+  "Wall-in-One is installed twice", the banner names both paths, the controls
+  are disabled, and the companion starts and restarts nothing (a start in
+  progress is stopped) and sends no commands except the read-only status.
+  Remove one install, or set **Executable**. The companion notices about a
+  minute later (a little more with a long refresh interval) and at once when
+  you press Refresh.
 - The **Executable** setting still overrides detection, and an override skips
-  the check: you chose explicitly.
-- The look-up runs at load, when settings change, and every 3 minutes
-  (every minute during a conflict), never on each poll.
+  the check: you chose explicitly. It also means a direct start instead of
+  the `wall-in-one.service` user unit, and the setting and the conflict text
+  now say so: disable the unit if it is enabled.
+- The look-up runs at load, when settings change, and about every 3 minutes
+  (every minute during a conflict) on the service's refresh ticks, never on
+  each poll.
+- A systemd user manager that cannot see the unit at all (Nix profile on a
+  non-NixOS distribution) no longer leaves the service unstarted: it is
+  started directly, and the unit is looked for again every 5 minutes. A
+  masked unit stays off. A running service is never restarted because a unit
+  appeared.
+- With exactly one install found, a direct start runs both binaries from that
+  install's directory instead of whichever comes first on `PATH`.
 - The companion does not depend on niri or any compositor.
 - When the running service reports its own install kind (`install_kind` in
   its status: `nix`, `system` or `source`), that wins for the display line,
@@ -36,8 +52,11 @@ the same for both.
   which binary a start would use.
 - If exactly one install is found but the running service says it is the
   other (`nix` against only `/usr/bin/wall-in-one`, say), the panel adds a
-  quiet line saying the service is from a different install and suggesting a
-  restart. It blocks nothing, and `source` never triggers it.
+  quiet line saying which install the service is from and how to restart it
+  (`systemctl --user restart wall-in-one.service`, or `wall-in-one ctl quit`
+  for a directly started one; the unit's file is named when known). It blocks
+  nothing, and `source` never triggers it. The "Installed with..." line is
+  hidden during a conflict.
 
 ## 2026-10-03 — Wall-in-One companion 0.2.1
 
