@@ -1672,6 +1672,101 @@ class ThinClientContract(unittest.TestCase):
             seed='env.USER = "../tester"\n',
         )
 
+    def test_queued_status_keeps_progressing(self) -> None:
+        # A job refused synchronously (a command under a conflict) must not
+        # strand the status queued behind it.
+        for conflict in (False, True):
+            with self.subTest(conflict=conflict):
+                self.run_service_case(
+                    r"""
+                    complete(healthy)
+                    assert(published().lifecycle == "running")
+                    onIpc("next", nil)
+                    expect("ctl next")
+                    onIpc("next", nil)
+                    onIpc("refresh", nil)
+                    if INJECT_CONFLICT then
+                        installFiles["/usr/bin/wall-in-one"] = true
+                        onConfigChanged()
+                        assert(published().installConflict)
+                    end
+                    local before = #calls
+                    answer("ctl next", ok)
+                    if not INJECT_CONFLICT then
+                        expect("ctl next")
+                        answer("ctl next", ok)
+                        expect("ctl status")
+                        complete(healthy)
+                    else
+                        -- The rejected second Next must not leave the status
+                        -- queued with nothing busy: it runs, during the conflict.
+                        assert(#calls > before and ran("ctl status"), "status stayed queued behind a rejected action")
+                        assert(busy == true, "the status was not started")
+                        complete(healthy)
+                        installFiles["/usr/bin/wall-in-one"] = nil
+                        onConfigChanged()
+                        for _ = 1, 5 do tick(61) end
+                        onIpc("refresh", nil)
+                        assert(not published().installConflict)
+                    end
+                    """,
+                    (self.NIX_BIN,),
+                    packaged=True,
+                    seed=f"local INJECT_CONFLICT = {'true' if conflict else 'false'}\n",
+                )
+
+    def test_aborted_start_cannot_launch_the_previous_executable(self) -> None:
+        for switch in (False, True):
+            with self.subTest(switch=switch):
+                self.run_service_case(
+                    r"""
+                    complete(down)
+                    expect("wall-in-one-lock-probe")
+                    complete(free)
+                    expect("--service-startup-prepare")
+                    if SWITCH_INSTALL then
+                        installFiles["/usr/bin/wall-in-one"] = true
+                        onConfigChanged()
+                        assert(published().lifecycle == "conflict" and not published().launching)
+                        configuredBinary = "/usr/bin/wall-in-one"
+                        onConfigChanged()
+                        assert(not install.conflict, "explicit override did not resolve detection")
+                    end
+                    answer("--service-startup-prepare", ok)
+                    if ran("--check-config") then answer("--check-config", ok) end
+                    local old = count("'/home/tester/.nix-profile/bin/wall-in-one-service' --wait-for-config")
+                    if SWITCH_INSTALL then
+                        assert(old == 0, "aborted callback launched the old Nix runtime after a system override")
+                        assert(published().launching == false)
+                    else
+                        assert(old == 1, "control did not launch its selected runtime")
+                    end
+                    """,
+                    (self.NIX_BIN, "/home/tester/.nix-profile/bin/wall-in-one-service", "/usr/bin/wall-in-one-service"),
+                    packaged=True,
+                    seed="systemctlAvailable = false\n" + f"local SWITCH_INSTALL = {'true' if switch else 'false'}\n",
+                )
+
+    def test_a_stale_lock_probe_does_not_start_after_an_abort(self) -> None:
+        # The lock probe is a startup step too.
+        self.run_service_case(
+            r"""
+            complete(down)
+            expect("wall-in-one-lock-probe")
+            installFiles["/usr/bin/wall-in-one"] = true
+            onConfigChanged()
+            assert(published().lifecycle == "conflict")
+            installFiles["/usr/bin/wall-in-one"] = nil
+            configuredBinary = "/usr/bin/wall-in-one"
+            onConfigChanged()
+            answer("wall-in-one-lock-probe", free)
+            assert(count("--service-startup-prepare") == 0, "a stale lock probe began a start")
+            """,
+            (self.NIX_BIN, "/home/tester/.nix-profile/bin/wall-in-one-service"),
+            packaged=True,
+            seed="systemctlAvailable = false\n",
+        )
+
     def test_binary_path_override_skips_the_conflict_check(self) -> None:
         self.run_service_case(
             r"""
