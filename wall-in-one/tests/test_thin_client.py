@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -50,7 +51,11 @@ def flatten_strings(value: Any, prefix: str = "") -> dict[str, str]:
     return flattened
 
 
+ALLOW_NO_LUAU = "WALL_IN_ONE_ALLOW_NO_LUAU"
+
+
 def discover_tool(name: str) -> Path | None:
+    """The tool from $LUAU / $LUAU_COMPILE, else PATH, else beside the other Luau tool."""
     candidates: list[Path] = []
     configured = os.environ.get(name.upper().replace("-", "_"))
     if configured:
@@ -62,13 +67,24 @@ def discover_tool(name: str) -> Path | None:
         sibling = shutil.which(sibling_name)
         if sibling:
             candidates.append(Path(sibling).with_name(name))
-    store = Path("/nix/store")
-    if store.is_dir():
-        candidates.extend(sorted(store.glob(f"*-luau-*/bin/{name}"), reverse=True))
     for candidate in candidates:
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return candidate
     return None
+
+
+def require_tool(case: unittest.TestCase, name: str, finder=None) -> Path:
+    """The tool's path. Missing is a failure, never a silent skip, unless
+    WALL_IN_ONE_ALLOW_NO_LUAU=1 says the skip is wanted."""
+    found = (finder or discover_tool)(name)
+    if found is not None:
+        return found
+    if os.environ.get(ALLOW_NO_LUAU) == "1":
+        case.skipTest(f"{name} is not discoverable ({ALLOW_NO_LUAU}=1)")
+    case.fail(
+        f"{name} was not found, so the behaviour tests cannot run. Put it on PATH or set "
+        f"{name.upper().replace('-', '_')}=/path/to/{name}; set {ALLOW_NO_LUAU}=1 to skip them on purpose."
+    )
 
 
 # Luau helpers appended after service.luau in every service case. `complete`
@@ -463,9 +479,7 @@ class ThinClientContract(unittest.TestCase):
         )
 
     def test_luau_entries_compile_when_compiler_is_available(self) -> None:
-        compiler = discover_tool("luau-compile")
-        if compiler is None:
-            self.skipTest("luau-compile is not discoverable")
+        compiler = require_tool(self, "luau-compile")
         for entry in sorted(ROOT.glob("*.luau")) + module_paths():
             completed = subprocess.run(
                 [str(compiler), "--null", str(entry)],
@@ -694,9 +708,7 @@ class ThinClientContract(unittest.TestCase):
     def run_service_case(
         self, checks: str, files: tuple[str, ...] = (), packaged: bool = False, seed: str = ""
     ) -> None:
-        runtime = discover_tool("luau")
-        if runtime is None:
-            self.skipTest("standalone luau runtime is not discoverable")
+        runtime = require_tool(self, "luau")
         complete = SERVICE_HELPERS
         with tempfile.TemporaryDirectory(prefix="wio-behavior-") as temporary:
             script = Path(temporary) / "case.luau"
@@ -1580,9 +1592,7 @@ class ThinClientContract(unittest.TestCase):
         )
 
     def test_parse_unit_tolerates_fragment_path_variants(self) -> None:
-        runtime = discover_tool("luau")
-        if runtime is None:
-            self.skipTest("standalone luau runtime is not discoverable")
+        runtime = require_tool(self, "luau")
         checks = r"""
         local keepalive = require("./lib/keepalive.luau")
         local function p(text) return keepalive.parseUnit(text) end
@@ -1766,6 +1776,43 @@ class ThinClientContract(unittest.TestCase):
             packaged=True,
             seed="systemctlAvailable = false\n",
         )
+
+    def test_missing_luau_fails_unless_opted_out(self) -> None:
+        # A run that cannot find luau must not pass vacuously.
+        missing = lambda _name: None  # noqa: E731
+        saved = os.environ.pop(ALLOW_NO_LUAU, None)
+        try:
+            with self.assertRaises(self.failureException) as raised:
+                require_tool(self, "luau", missing)
+            self.assertIn("LUAU=", str(raised.exception))
+            self.assertIn(ALLOW_NO_LUAU, str(raised.exception))
+            os.environ[ALLOW_NO_LUAU] = "0"
+            with self.assertRaises(self.failureException):
+                require_tool(self, "luau", missing)
+            os.environ[ALLOW_NO_LUAU] = "1"
+            with self.assertRaises(unittest.SkipTest):
+                require_tool(self, "luau", missing)
+            self.assertEqual(require_tool(self, "luau", lambda _name: Path("/x/luau")), Path("/x/luau"))
+        finally:
+            os.environ.pop(ALLOW_NO_LUAU, None)
+            if saved is not None:
+                os.environ[ALLOW_NO_LUAU] = saved
+
+    def test_luau_is_found_from_the_environment_or_path_only(self) -> None:
+        self.assertNotIn("/nix/store", inspect.getsource(discover_tool))
+        with tempfile.TemporaryDirectory(prefix="wio-tool-") as directory:
+            tool = Path(directory) / "luau"
+            tool.write_text("#!/bin/sh\n")
+            tool.chmod(0o755)
+            saved = os.environ.get("LUAU")
+            os.environ["LUAU"] = str(tool)
+            try:
+                self.assertEqual(discover_tool("luau"), tool)
+            finally:
+                if saved is None:
+                    os.environ.pop("LUAU", None)
+                else:
+                    os.environ["LUAU"] = saved
 
     def test_binary_path_override_skips_the_conflict_check(self) -> None:
         self.run_service_case(
@@ -2356,9 +2403,7 @@ class ThinClientContract(unittest.TestCase):
         """)
 
     def test_rendered_control_errors_and_battery_restrictions(self) -> None:
-        runtime = discover_tool("luau")
-        if runtime is None:
-            self.skipTest("standalone luau runtime is not discoverable")
+        runtime = require_tool(self, "luau")
         prefix = r"""
             local states = {
                 wall_in_one_state = { running = false, error = "choose a library root" },

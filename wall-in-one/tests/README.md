@@ -1,6 +1,10 @@
 # Wall-in-One companion tests
 
 Run `python3 wall-in-one/tests/test_thin_client.py` from the repository root.
+The behaviour tests need the standalone `luau` (and `luau-compile`) on `PATH`,
+or named by `LUAU=/path/to/luau` and `LUAU_COMPILE=/path/to/luau-compile`; a
+run that cannot find them fails, so it never passes without testing anything.
+Set `WALL_IN_ONE_ALLOW_NO_LUAU=1` to skip those tests on purpose.
 With Luau installed, the tests execute production entries in a mock Noctalia
 host. No installed wallpaper app, live sockets, or desktop services are used.
 

@@ -817,8 +817,9 @@ class PanelFixtureMatrix(unittest.TestCase):
         )
 
     def run_luau(self, source: str) -> str:
-        if self.luau is None:
-            self.skipTest("standalone luau runtime is not discoverable")
+        from test_thin_client import require_tool
+
+        require_tool(self, "luau", lambda _name: self.luau)
         with tempfile.TemporaryDirectory(prefix="wio-matrix-") as temporary:
             script = Path(temporary) / "case.luau"
             script.write_text(source, encoding="utf-8")
