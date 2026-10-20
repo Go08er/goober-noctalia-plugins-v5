@@ -2,7 +2,7 @@
 
 All notable staging changes will be recorded here.
 
-## 2026-10-18 — Wall-in-One companion 0.3.0
+## 2026-10-19 — Wall-in-One companion 0.3.0
 
 ### Wall-in-One companion 0.3.0
 
