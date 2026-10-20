@@ -47,7 +47,11 @@ the same for both.
   A failing `systemctl` with the manager socket present is rechecked every 2 s
   for about 30 s, then every 5 minutes. "No user manager" needs two sightings
   within 60 s of each other, a timed-out socket test counts as present, and a
-  running service forgets an earlier sighting. A running service is never
+  running service forgets an earlier sighting.
+- A queued command refused under a conflict no longer leaves the status queued
+  behind it (polling and Refresh kept working). Each step of a start belongs to
+  one generation: an aborted start, or one superseded by a change of selected
+  executable, never goes on to launch the old one. A running service is never
   restarted because a unit appeared.
 - With exactly one install found, every command and the direct start use that
   install's binaries, even when its directory is not on `PATH`, instead of

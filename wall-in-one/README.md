@@ -20,8 +20,8 @@ Plugin id `goober/wall-in-one`, with three entries:
 
 - `control` — the singleton service. It is the only thing that talks to the
   app. It starts and keeps up the packaged `wall-in-one.service` systemd user
-  unit, or, only with an executable override or without `systemctl`, prepares
-  and validates a direct runtime. It runs `wall-in-one ctl <verb>` and
+  unit, or, with an executable override, without `systemctl`, with no such
+  unit, or with no user manager, prepares and validates a direct runtime. It runs `wall-in-one ctl <verb>` and
   republishes each atomic runtime snapshot on a shared state channel that every
   other entry reads.
 - `wall-in-one` — the bar widget. It shows the wallpaper's name; clicks open
@@ -65,12 +65,14 @@ package's `share/systemd/user` into systemd's search path, say), or there is
 no user manager at all (no `$XDG_RUNTIME_DIR/systemd/private` socket, seen twice
 more than 5 s apart), the service is started directly as below. A `systemctl`
 that fails while that socket exists is treated as temporary: the panel says the
-service is unavailable, it asks again every 2 s, and nothing is started. The unit
+service is unavailable, it asks again every 2 s for about 30 s (15 tries) and
+then every 5 minutes until `systemctl` answers, and nothing is started. The unit
 is looked for again every 5 minutes, when a direct start fails, and after a
 settings change; it is also read once, without starting anything, while a
 directly started service runs. A running directly started service is never
 touched when a unit appears; the unit is used the next time a start is needed.
-An explicit executable override, a system without `systemctl`, or no unit, runs
+An explicit executable override, a system without `systemctl`, no unit, or no
+user manager, runs
 `wall-in-one --service-startup-prepare` and `wall-in-one-service --check-config`
 before starting `wall-in-one-service --wait-for-config` directly. An override
 deliberately uses its sibling
