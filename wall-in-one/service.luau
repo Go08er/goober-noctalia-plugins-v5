@@ -126,6 +126,10 @@ local transientFailures = 0
 -- has moved on: an aborted or superseded start never launches anything, and a
 -- late callback never fails or re-owns a newer attempt.
 local startGen = 0
+-- The executable the service is currently set to run (false until first
+-- looked at). A change, even between two paths of the same kind, ends any
+-- start made with the previous one.
+local selectedBinary = false
 -- Set when a direct start has just been accepted: the next successful status
 -- asks the unit once whether it, not this start, is what answered.
 local verifyOwner = false
@@ -513,7 +517,6 @@ local function refreshInstall(force)
         return
     end
     installCheckedAt = now
-    local binaryBefore = binary()
     local found
     local override = configuredOverride()
     if override ~= "" then
@@ -526,19 +529,24 @@ local function refreshInstall(force)
         or found.nix ~= install.nix or found.system ~= install.system
     local wasConflict = install.conflict
     install = found
-    if not changed then
-        return
-    end
-    -- A different executable is now selected: a start under way with the old
-    -- one is dropped (its callbacks go stale) and looked at afresh.
-    local switched = binary() ~= binaryBefore
-    if switched and not install.conflict then
+    -- A different executable is now selected (by the setting or by what was
+    -- found): a start under way with the old one is dropped, its callbacks go
+    -- stale, and the service is looked at afresh. This is checked before the
+    -- early return: two override paths of the same kind are not "changed".
+    local current = binary()
+    local switched = selectedBinary ~= false and current ~= selectedBinary
+    selectedBinary = current
+    if switched then
         startGen += 1
-        if launching then
+        if launching and not install.conflict then
             clearLaunch()
             cancelSchedule()
+            setLifecycle("checking", "")
             enqueue("status", nil, true)
         end
+    end
+    if not changed then
+        return
     end
     if install.conflict then
         if lifecycle ~= "running" then

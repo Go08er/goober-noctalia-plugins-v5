@@ -51,7 +51,8 @@ the same for both.
 - A queued command refused under a conflict no longer leaves the status queued
   behind it (polling and Refresh kept working). Each step of a start belongs to
   one generation: an aborted start, or one superseded by a change of selected
-  executable, never goes on to launch the old one. A running service is never
+  executable, never goes on to launch the old one. Setting or changing **Executable** during a start counts as
+  a change of executable, even between two unclassified paths. A running service is never
   restarted because a unit appeared.
 - With exactly one install found, every command and the direct start use that
   install's binaries, even when its directory is not on `PATH`, instead of

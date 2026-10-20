@@ -1757,6 +1757,48 @@ class ThinClientContract(unittest.TestCase):
                     seed="systemctlAvailable = false\n" + f"local SWITCH_INSTALL = {'true' if switch else 'false'}\n",
                 )
 
+    def test_setting_executable_mid_start_drops_the_old_start(self) -> None:
+        # No conflict at all: one Nix install, a direct start under way, and
+        # the user sets Executable to another build.
+        self.run_service_case(
+            r"""
+            complete(down)
+            expect("wall-in-one-lock-probe")
+            complete(free)
+            expect("'/home/tester/.nix-profile/bin/wall-in-one' --service-startup-prepare")
+            configuredBinary = "/opt/sys/wall-in-one"
+            onConfigChanged()
+            answer("--service-startup-prepare", ok)
+            if ran("--check-config") and not calls[#calls].answered then answer("--check-config", ok) end
+            assert(count("'/home/tester/.nix-profile/bin/wall-in-one-service' --wait-for-config") == 0,
+                "the abandoned Nix start launched after Executable was set")
+            assert(published().launching == false and published().lifecycle ~= "starting")
+            """,
+            (self.NIX_BIN, "/home/tester/.nix-profile/bin/wall-in-one-service",
+             "/opt/sys/wall-in-one", "/opt/sys/wall-in-one-service"),
+            packaged=True,
+            seed="systemctlAvailable = false\n",
+        )
+
+    def test_changing_executable_between_two_paths_drops_the_old_start(self) -> None:
+        # Both paths classify "unknown", so the install kind does not change.
+        self.run_service_case(
+            r"""
+            complete(down)
+            expect("wall-in-one-lock-probe")
+            complete(free)
+            expect("'/opt/a/wall-in-one' --service-startup-prepare")
+            configuredBinary = "/opt/b/wall-in-one"
+            onConfigChanged()
+            answer("--service-startup-prepare", ok)
+            if ran("--check-config") and not calls[#calls].answered then answer("--check-config", ok) end
+            assert(count("'/opt/a/wall-in-one-service' --wait-for-config") == 0,
+                "the start with the previous Executable launched after /opt/b was chosen")
+            """,
+            ("/opt/a/wall-in-one", "/opt/a/wall-in-one-service", "/opt/b/wall-in-one", "/opt/b/wall-in-one-service"),
+            seed='configuredBinary = "/opt/a/wall-in-one"\nsystemctlAvailable = false\n',
+        )
+
     def test_a_stale_lock_probe_does_not_start_after_an_abort(self) -> None:
         # The lock probe is a startup step too.
         self.run_service_case(
