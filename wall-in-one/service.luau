@@ -121,6 +121,11 @@ local probeAttemptAt = 0
 -- re-executing never makes a second runtime.
 local noManagerSince = 0
 local transientFailures = 0
+-- Startup generation. Every step of a start (the lock probe, the preflight, the
+-- config check) remembers the generation it began in and does nothing once it
+-- has moved on: an aborted or superseded start never launches anything, and a
+-- late callback never fails or re-owns a newer attempt.
+local startGen = 0
 -- Set when a direct start has just been accepted: the next successful status
 -- asks the unit once whether it, not this start, is what answered.
 local verifyOwner = false
@@ -492,6 +497,7 @@ end
 -- A conflict found while a start is under way ends that start: the chained
 -- steps never run, "Starting..." and the fast poll stop, and the conflict shows.
 local function abortForConflict()
+    startGen += 1
     pendingAfterLaunch = nil
     clearLaunch()
     cancelSchedule()
@@ -507,6 +513,7 @@ local function refreshInstall(force)
         return
     end
     installCheckedAt = now
+    local binaryBefore = binary()
     local found
     local override = configuredOverride()
     if override ~= "" then
@@ -521,6 +528,17 @@ local function refreshInstall(force)
     install = found
     if not changed then
         return
+    end
+    -- A different executable is now selected: a start under way with the old
+    -- one is dropped (its callbacks go stale) and looked at afresh.
+    local switched = binary() ~= binaryBefore
+    if switched and not install.conflict then
+        startGen += 1
+        if launching then
+            clearLaunch()
+            cancelSchedule()
+            enqueue("status", nil, true)
+        end
     end
     if install.conflict then
         if lifecycle ~= "running" then
@@ -618,8 +636,14 @@ end
 
 local function startupStep(command, timeout, nextStep, timeoutKey)
     busy = true
+    local gen = startGen
     local accepted = noctalia.runAsync(command, function(result)
         busy = false
+        if gen ~= startGen then
+            -- An obsolete step settles here; the queue stays serialised.
+            pump()
+            return
+        end
         if result.timedOut then
             launchFailed(noctalia.tr(timeoutKey or "state.startup_timed_out"), nil)
         elseif result.exitCode ~= 0 then
@@ -737,8 +761,13 @@ local function probeAndStart()
         startNow()
     end
     busy = true
+    local gen = startGen
     local accepted = noctalia.runAsync(keepalive.probeCommand(paths, shellQuote), function(result)
         busy = false
+        if gen ~= startGen then
+            pump()
+            return
+        end
         decide(if result.timedOut then "X" else tostring(result.stdout or ""))
         pump()
     end, SYSTEMD_QUERY_TIMEOUT_MS)
@@ -1143,11 +1172,11 @@ invoke = function(job)
 end
 
 pump = function()
-    if busy or #queue == 0 then
-        return
+    -- A job that is refused synchronously leaves the service not busy, so the
+    -- next one runs at once: a queued status is never stranded behind it.
+    while not busy and #queue > 0 do
+        invoke(table.remove(queue, 1))
     end
-    local job = table.remove(queue, 1)
-    invoke(job)
 end
 
 function update()
