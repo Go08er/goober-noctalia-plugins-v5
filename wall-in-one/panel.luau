@@ -17,7 +17,7 @@ local BANNER_FILL = "surface_variant/0.55"
 -- Pages every supported app accepts with `ctl open`. A newer app may list
 -- deeper pages in status `open_pages`; each link names its fallback.
 local LINKS = {
-    { key = "panel.links.library", page = "browse" },
+    { key = "panel.links.library", page = "media" },
     { key = "panel.links.playlists", page = "playlists" },
     { key = "panel.links.schedule", page = "schedules" },
     { key = "panel.links.displays", page = "displays" },
@@ -679,7 +679,7 @@ local function banners()
                 else noctalia.tr("panel.banner.skipped_many", { count = skipped }),
             action = noctalia.tr("panel.banner.review"),
             run = function()
-                openApp("library:problems", "browse")
+                openApp("library:problems", "media")
             end,
         }))
     end

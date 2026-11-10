@@ -1078,7 +1078,7 @@ end
 -- While a launch settles, further requests are held and the last page is
 -- shown once.
 openApp = function(page)
-    local target = if type(page) == "string" and page ~= "" then page else "browse"
+    local target = if type(page) == "string" and page ~= "" then page else "media"
     if install.conflict then
         publishActionError(conflictDetail())
         return

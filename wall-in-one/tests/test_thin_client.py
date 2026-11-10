@@ -427,10 +427,13 @@ class ThinClientContract(unittest.TestCase):
             self.assertNotIn(authoring_verb, panel)
         # Footer links use only pages every supported app's `ctl open`
         # accepts; deeper pages are used only when the app advertises them.
-        for page in ("browse", "playlists", "schedules", "displays"):
+        for page in ("media", "playlists", "schedules", "displays"):
             self.assertIn(f'page = "{page}"', panel)
+        # The app's `browse` is its Store and `media` its Library.
+        self.assertIn('{ key = "panel.links.library", page = "media" }', panel)
+        self.assertNotIn('"browse"', panel)
         for deep, fallback in (
-            ('"library:problems"', '"browse"'),
+            ('"library:problems"', '"media"'),
             ('"settings:battery"', '"settings"'),
             ('"settings:log"', "nil"),
         ):
@@ -2146,13 +2149,13 @@ class ThinClientContract(unittest.TestCase):
             -- One path for both cases: `ctl open` raises a running app or
             -- launches it on that page.
             onIpc("open-app", nil)
-            assert(calls[#calls].command == quotedBinary .. " ctl open 'browse'")
+            assert(calls[#calls].command == quotedBinary .. " ctl open 'media'")
             assert(calls[#calls].timeout == 15000)
             local total = #calls
             onIpc("open-app", { argument = "schedules" })
             onIpc("open-app", { argument = "playlists" })
             assert(#calls == total, "a second open while one is in flight")
-            complete({ timedOut=false, exitCode=0, stdout="launch requested for browse", stderr="" })
+            complete({ timedOut=false, exitCode=0, stdout="launch requested for media", stderr="" })
             assert(intervals[#intervals] == 1000)
             tick(3)
             if ran("ctl status") then complete(healthy) end

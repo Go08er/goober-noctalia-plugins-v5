@@ -554,6 +554,9 @@ PANEL_CHECKS: dict[str, str] = {
         click(button("Schedule"))
         sent("open-app", "schedules", nil)
         assert(closed == 1)
+        -- The app's `media` page is its Library; `browse` is its Store.
+        click(button("Library"))
+        sent("open-app", "media", nil)
         choose(rightClick(button("Frog night")), "Open in Wall-in-One")
         sent("open-app", "playlist:frog-night", nil)
         choose(rightClick(button("eDP-2")), "Open in Wall-in-One")
@@ -708,7 +711,7 @@ PANEL_CHECKS: dict[str, str] = {
         assert(hasText("alpine-morning") and hasText("MC day · from schedule"))
         assert(#all(function(n) return n.props.text == "All displays" end) == 0, "one display needs no label")
         click(button("Review"))
-        sent("open-app", "browse", nil)
+        sent("open-app", "media", nil)
         -- A newer app that advertises the problem list gets the deep link.
         local state = table.clone(STATE)
         state.openPages = { "library:problems" }

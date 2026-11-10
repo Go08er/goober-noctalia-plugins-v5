@@ -375,7 +375,7 @@ app accepts. An entry ending in `:` advertises a family of pages, so
 
 | Page | Opened by | Fallback |
 |---|---|---|
-| `library:problems` | **Review** on the skipped-wallpapers banner | `browse` |
+| `library:problems` | **Review** on the skipped-wallpapers banner | `media` |
 | `settings:battery` | **Battery settings** | `settings` |
 | `settings:log` | **Open app** on an error banner | the main window |
 | `playlist:<id>` (advertised as `playlist:`) | **Open in Wall-in-One** on a playlist's right-click menu | `playlists` |
