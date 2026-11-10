@@ -1863,6 +1863,72 @@ class ServiceClockTests(LuauHarness):
         )
 
 
+SERVICE_STANDIN = r'''
+import subprocess, sys, time
+# Stands in for Noctalia: runs the command the way runAsync does (/bin/sh -c)
+# and then just stays alive until the test kills it.
+subprocess.Popen(["/bin/sh", "-c", sys.argv[1]], stdout=subprocess.DEVNULL,
+                 stderr=subprocess.DEVNULL)
+time.sleep(120)
+'''
+
+
+class ProductionShapeTests(LuauHarness):
+    """The command service.luau really builds, run under a stand-in service."""
+
+    def production_command(self) -> str:
+        """Ask service.luau (on the mock host) for its first helper command."""
+        prefix = textwrap.dedent(SERVICE_HOST_PREFIX).replace(
+            '"/fixture/plugin"', json.dumps(str(PLUGIN))
+        )
+        prefix = "local HAS_MONOTONIC = true\n" + prefix
+        output = self.run_entry(
+            "service.luau",
+            prefix,
+            r"""
+            assert(#launches == 1, "service did not start its first fetch")
+            print("COMMAND:" .. launches[1].command)
+            """,
+        )
+        lines = [line for line in output.splitlines() if line.startswith("COMMAND:")]
+        self.assertEqual(len(lines), 1, output)
+        return lines[0][len("COMMAND:"):]
+
+    def test_helper_stops_when_the_service_exits(self) -> None:
+        """service -> sh -> timeout -> helper: killing the service stops the helper.
+
+        The helper's own parent is the GNU timeout wrapper, which outlives the
+        service, so the helper has to watch the service itself.
+        """
+        command = self.production_command()
+        self.assertIn("timeout -k 3s 55s bash", command)
+        fixture = FixtureRun()
+        service = None
+        try:
+            service = subprocess.Popen(
+                ["python3", "-c", SERVICE_STANDIN, command],
+                cwd=REPOSITORY,
+                env=fixture.environment(HYDRA_FAKE_DELAY="3"),
+                start_new_session=True,
+            )
+            deadline = time.monotonic() + 15
+            while not fixture.requests() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual(len(fixture.requests()), 1)
+            service.kill()  # the stand-in's exact PID
+            service.wait(timeout=5)
+            # The request in flight may finish (3 s); nothing may follow it.
+            left = wait_for_empty_session(service.pid, 9)
+            self.assertEqual(left, [], "helper outlived its service")
+            self.assertLessEqual(len(fixture.requests()), 2, fixture.requests())
+            self.assertTrue(lock_is_free(fixture.lock_file))
+            self.assertFalse(fixture.cache_file.exists())
+        finally:
+            if service is not None:
+                kill_session(service.pid)
+            fixture.close()
+
+
 def luau_literal(value: object) -> str:
     """Render decoded JSON as a Luau constructor, as noctalia.json.decode would."""
     if value is None:

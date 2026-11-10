@@ -12,8 +12,9 @@ local STATUS_PROTOCOL = 2
 local MINIMUM_REFRESH_SECONDS = 30
 -- Noctalia cannot cancel runAsync work when the plugin unloads; it only kills
 -- the command's process group when the 60-second callback timeout expires.
--- The helper therefore stops itself after 50 seconds (and when its parent
--- exits), keeps every request in this process group, and GNU timeout signals
+-- The helper therefore stops itself after 50 seconds (and when this process
+-- exits: it is told our PID, because its own parent is the timeout wrapper,
+-- which outlives us), keeps every request in this process group, and GNU timeout signals
 -- the whole group with TERM at 55 seconds and KILL 3 seconds later.
 local HELPER_DEADLINE_SECONDS = 50
 local REQUIRED_COMMANDS = {
@@ -484,6 +485,9 @@ refresh = function(force, forceNetwork)
         shellQuote(channel),
         "--close-threshold",
         shellQuote(tostring(threshold)),
+        -- The shell expands this to the process that ran it: the host.
+        "--parent-pid",
+        '"$PPID"',
     }
     if forceNetwork then
         table.insert(commandParts, "--force-refresh")

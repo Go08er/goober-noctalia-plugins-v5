@@ -73,6 +73,8 @@ deadline_seconds="$DEFAULT_DEADLINE_SECONDS"
 started_cs=0
 deadline_cs=0
 helper_parent="$PPID"
+watch_pid=""
+watch_start=""
 gate_changed=0
 gate_reopened=0
 progress_refreshed=0
@@ -96,6 +98,9 @@ Options:
   --close-threshold 1..100   Percent where the close state begins.
   --force-refresh            Bypass live-data TTLs for a user refresh.
   --deadline-seconds 1..50   Stop all work after this many seconds. Default: 50.
+  --parent-pid PID           Also stop when this process exits. For a caller that
+                             runs the helper under a wrapper such as timeout, so
+                             the helper's own parent is not the caller.
   -h, --help                 Show this help.
 
 Supported channels:
@@ -177,14 +182,29 @@ uptime_centiseconds() {
   fi
 }
 
-# True when the process that started the helper has exited. Nobody will read
-# the result, so the helper must not make more requests or keep the lock.
+# Set proc_stat to the fields of /proc/$1/stat after the command name: state,
+# parent, group, ... Fail when the process cannot be read (it is gone).
+proc_stat=()
+read_proc_stat() {
+  local stat_line
+  { IFS= read -r stat_line < "/proc/$1/stat"; } 2>/dev/null || return 1
+  read -r -a proc_stat <<< "${stat_line##*) }"
+}
+
+# True when whoever is waiting for the result has exited. Nobody will read it,
+# so the helper must not make more requests or keep the lock. Two things are
+# watched: the process that started the helper, and, when --parent-pid names a
+# caller behind a wrapper such as timeout (which outlives the caller), that
+# caller. A process id can be reused, so the caller's start time must also
+# match the one seen at startup; a zombie counts as gone.
 orphaned() {
-  local stat_line stat_rest
-  { IFS= read -r stat_line < "/proc/$$/stat"; } 2>/dev/null || return 1
-  stat_rest="${stat_line##*) }"
-  stat_rest="${stat_rest#* }"
-  [[ "${stat_rest%% *}" != "$helper_parent" ]]
+  read_proc_stat "$$" || return 1
+  [[ "${proc_stat[1]}" == "$helper_parent" ]] || return 0
+  if [[ -n "$watch_pid" ]]; then
+    read_proc_stat "$watch_pid" || return 0
+    [[ "${proc_stat[0]}" != Z && "${proc_stat[0]}" != X && "${proc_stat[19]}" == "$watch_start" ]] || return 0
+  fi
+  return 1
 }
 
 stop_if_orphaned() {
@@ -1510,6 +1530,12 @@ while [[ $# -gt 0 ]]; do
       deadline_seconds="${2:-}"
       shift 2
       ;;
+    --parent-pid)
+      require_arg "$1" "${2:-}"
+      [[ "${2:-}" =~ ^[1-9][0-9]{0,9}$ ]] || fail_json invalid_argument option "$1"
+      watch_pid="$2"
+      shift 2
+      ;;
     -h|--help)
       usage
       exit 0
@@ -1543,6 +1569,11 @@ if ! [[ "$deadline_seconds" =~ ^[1-9][0-9]?$ ]] || (( deadline_seconds > DEFAULT
   deadline_seconds="$DEFAULT_DEADLINE_SECONDS"
 fi
 deadline_cs=$(( started_cs + deadline_seconds * 100 ))
+if [[ -n "$watch_pid" ]]; then
+  # A caller that is already gone leaves watch_start empty, which orphaned()
+  # reports as soon as the first check runs.
+  { read_proc_stat "$watch_pid" && watch_start="${proc_stat[19]}"; } || true
+fi
 
 now="$(epoch_now)"
 channel_key="$(cache_key_for_channel "$configured_channel")"
