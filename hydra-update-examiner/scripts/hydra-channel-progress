@@ -10,6 +10,23 @@ readonly MAX_RESPONSE_BYTES=16777216
 # Hydra's eval tabs show job counts far below a billion. Nine digits keep the
 # sum of all seven tabs exact in Bash and in jq.
 readonly MAX_COUNT_DIGITS=9
+# Every request says what it is: the plugin name and version, nothing else.
+# The version is read from the plugin.toml next to scripts/, the one place it
+# is kept, so it cannot drift from the release. Without the file the name is
+# sent alone rather than a version that may be wrong.
+user_agent="hydra-update-examiner"
+{
+  manifest_line=""
+  manifest_dir="."
+  [[ "${BASH_SOURCE[0]}" != */* ]] || manifest_dir="${BASH_SOURCE[0]%/*}"
+  while IFS= read -r manifest_line || [[ -n "$manifest_line" ]]; do
+    if [[ "$manifest_line" =~ ^version\ =\ \"([0-9]+\.[0-9]+\.[0-9]+)\"$ ]]; then
+      user_agent="hydra-update-examiner/${BASH_REMATCH[1]}"
+      break
+    fi
+  done < "${manifest_dir}/../plugin.toml"
+} 2>/dev/null
+readonly user_agent
 # These lifetimes reflect the endpoints' actual volatility: channel revisions
 # roll only around publication, candidate ids change less often than evaluation
 # counts, and gate/constituent data sits between those two rates.
@@ -281,6 +298,7 @@ fetch_url() {
   local -a args=(-fsSL --proto '=https' --proto-redir '=https'
     --connect-timeout 5 --max-filesize "$MAX_RESPONSE_BYTES")
 
+  args+=(-H "User-Agent: $user_agent")
   if [[ -n "$accept" ]]; then
     args+=(-H "Accept: $accept")
   fi
@@ -302,6 +320,7 @@ fetch_optional_url() {
   local -a args=(-sSL -w $'\n%{http_code}' --proto '=https' --proto-redir '=https'
     --connect-timeout 5 --max-filesize "$MAX_RESPONSE_BYTES")
 
+  args+=(-H "User-Agent: $user_agent")
   if [[ -n "$accept" ]]; then
     args+=(-H "Accept: $accept")
   fi

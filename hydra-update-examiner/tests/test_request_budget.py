@@ -81,7 +81,11 @@ while (($# > 0)); do
     --max-filesize)
       max_bytes="$2"; shift 2 ;;
     -H|--header)
-      accept="${2:-}"
+      if [[ "${2:-}" == User-Agent:* ]]; then
+        printf '%s\n' "${2:-}" >> "$HYDRA_FAKE_REQUEST_LOG.agents"
+      else
+        accept="${2:-}"
+      fi
       shift 2
       ;;
     -o|--output)
@@ -456,6 +460,13 @@ class FixtureRun:
 
     def clear_requests(self) -> None:
         self.log.write_text("", encoding="utf-8")
+
+    def user_agents(self) -> list[str]:
+        """The User-Agent header of each request, in order (empty if none sent)."""
+        agents = self.log.with_name(self.log.name + ".agents")
+        if not agents.exists():
+            return []
+        return agents.read_text(encoding="utf-8").splitlines()
 
     @property
     def cache_file(self) -> Path:
@@ -1474,6 +1485,20 @@ class RequestBudgetTests(unittest.TestCase):
         finally:
             parent.stdout.close()
             kill_session(parent.pid)
+
+    def test_requests_identify_the_plugin_and_its_version(self) -> None:
+        """Every request says hydra-update-examiner/<plugin.toml version>, nothing else."""
+        version = re.search(
+            r'^version = "([^"]+)"$', (PLUGIN / "plugin.toml").read_text(), re.MULTILINE
+        )
+        assert version is not None
+        self.fixture.run()
+        requests = self.fixture.requests()
+        self.assertGreaterEqual(len(requests), 3)
+        self.assertEqual(
+            self.fixture.user_agents(),
+            [f"User-Agent: hydra-update-examiner/{version.group(1)}"] * len(requests),
+        )
 
     def test_malformed_eval_counts_use_the_stale_fallback(self) -> None:
         """H-5: HTML counts are bounded decimals, validated before arithmetic."""
