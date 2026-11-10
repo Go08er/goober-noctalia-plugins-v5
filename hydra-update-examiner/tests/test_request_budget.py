@@ -1765,6 +1765,7 @@ SERVICE_HOST_PREFIX = r"""
     local os = { clock = if HAS_MONOTONIC then function() return monotonicNow end else nil }
     local launches = {}
     local decoded = {}
+    local intervals = {}
     local stateValues = {}
     local stateWatchers = {}
     local config = {
@@ -1780,7 +1781,7 @@ SERVICE_HOST_PREFIX = r"""
         end,
         tr = function(key, _arguments) return key end,
         log = function(_message) end,
-        setUpdateInterval = function(_interval) end,
+        setUpdateInterval = function(interval) table.insert(intervals, interval) end,
         string = { trim = function(value) return (string.gsub(value, "^%s*(.-)%s*$", "%1")) end },
         commandExists = function(_command) return true end,
         pluginDir = function() return "/fixture/plugin" end,
@@ -1811,6 +1812,17 @@ SERVICE_HOST_PREFIX = r"""
         stale = false,
         observedAt = 1700000000,
     }
+    decoded["stale"] = {
+        state = "stale",
+        stale = true,
+        text = "73%",
+        tooltip = "fixture tooltip",
+        url = "https://hydra.nixos.org/jobset/nixos/unstable/evals",
+        channel = "nixos-unstable",
+        error = "fetch_failed",
+        observedAt = 1700000000,
+    }
+    local function lastInterval() return intervals[#intervals] end
     local function complete(index, stdout)
         launches[index].callback({
             exitCode = 0,
@@ -2003,6 +2015,123 @@ TRANSLATING_HOST = r"""
     end
     decoded["payload"] = __PAYLOAD__
 """
+
+
+class ServiceBackoffTests(LuauHarness):
+    """After consecutive failed polls the automatic poll interval doubles."""
+
+    def run_service(self, checks: str, *, monotonic: bool) -> None:
+        prefix = (
+            f"local HAS_MONOTONIC = {'true' if monotonic else 'false'}\n"
+            + textwrap.dedent(SERVICE_HOST_PREFIX)
+        )
+        self.run_entry("service.luau", prefix, checks)
+
+    def test_failures_double_the_interval_up_to_an_hour_and_success_resets(self) -> None:
+        self.run_service(
+            r"""
+            local MINUTE = 60000
+            assert(lastInterval() == 60 * MINUTE, "start at the configured interval")
+            complete(1, "running")
+            config.refresh_interval_minutes = 1
+            onConfigChanged()
+            assert(lastInterval() == MINUTE)
+            complete(2, "running")
+            assert(lastInterval() == MINUTE, "a success keeps the configured interval")
+
+            -- Failures of every kind: exit code, timeout, bad JSON, a helper
+            -- that answers with its stale cache, and a command that never started.
+            local function failWith(kind)
+                monotonicNow += 60
+                update()
+                local index = #launches
+                local callback = launches[index].callback
+                if kind == "exit" then
+                    callback({ exitCode = 22, stdout = "", stderr = "boom", timedOut = false })
+                elseif kind == "timeout" then
+                    callback({ exitCode = 124, stdout = "", stderr = "", timedOut = true })
+                elseif kind == "json" then
+                    callback({ exitCode = 0, stdout = "not json", stderr = "", timedOut = false })
+                elseif kind == "stale" then
+                    complete(index, "stale")
+                end
+            end
+            local expected = { 2, 4, 8, 16, 32, 60, 60 }
+            local kinds = { "exit", "timeout", "json", "stale", "exit", "exit", "exit" }
+            for i, minutes in ipairs(expected) do
+                failWith(kinds[i])
+                assert(
+                    lastInterval() == minutes * MINUTE,
+                    "failure " .. i .. " (" .. kinds[i] .. "): " .. tostring(lastInterval())
+                )
+            end
+
+            -- A success returns to the configured interval at once.
+            monotonicNow += 3600
+            update()
+            complete(#launches, "running")
+            assert(lastInterval() == MINUTE, "success did not reset: " .. tostring(lastInterval()))
+            """,
+            monotonic=True,
+        )
+
+    def test_backoff_is_never_shorter_than_the_configured_interval(self) -> None:
+        self.run_service(
+            r"""
+            local MINUTE = 60000
+            for _, minutes in ipairs({ 30, 60, 90, 1440 }) do
+                config.refresh_interval_minutes = minutes
+                complete(#launches, "running")
+                onConfigChanged()
+                for _ = 1, 4 do
+                    launches[#launches].callback({ exitCode = 22, stdout = "", stderr = "x", timedOut = false })
+                    monotonicNow += 60
+                    update()
+                end
+                -- Doubling stops at an hour, or at the configured interval if
+                -- that is already longer.
+                local want = math.max(minutes, 60)
+                assert(
+                    lastInterval() == want * MINUTE,
+                    minutes .. " minutes became " .. tostring(lastInterval())
+                )
+            end
+            """,
+            monotonic=True,
+        )
+
+    def test_manual_refresh_works_immediately_and_settings_changes_reset(self) -> None:
+        self.run_service(
+            r"""
+            local MINUTE = 60000
+            complete(1, "running")
+            config.refresh_interval_minutes = 1
+            onConfigChanged()
+            complete(2, "running")
+            for _ = 1, 3 do
+                monotonicNow += 60
+                update()
+                launches[#launches].callback({ exitCode = 22, stdout = "", stderr = "x", timedOut = false })
+            end
+            assert(lastInterval() == 8 * MINUTE)
+
+            -- Refresh is not delayed by the backoff, only by the 30 s cooldown.
+            local before = #launches
+            monotonicNow += 31
+            onIpc("refresh")
+            assert(#launches == before + 1, "Refresh was held back by the backoff")
+            assert(string.find(launches[#launches].command, "--force-refresh", 1, true))
+            -- Its failure counts like any other.
+            launches[#launches].callback({ exitCode = 22, stdout = "", stderr = "x", timedOut = false })
+            assert(lastInterval() == 16 * MINUTE)
+
+            -- Changing a setting starts over.
+            monotonicNow += 31
+            onConfigChanged()
+            assert(lastInterval() == MINUTE, "settings change kept the backoff")
+            """,
+            monotonic=True,
+        )
 
 
 class ServiceTranslationTests(LuauHarness):

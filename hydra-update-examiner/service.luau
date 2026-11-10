@@ -17,6 +17,12 @@ local MINIMUM_REFRESH_SECONDS = 30
 -- which outlives us), keeps every request in this process group, and GNU timeout signals
 -- the whole group with TERM at 55 seconds and KILL 3 seconds later.
 local HELPER_DEADLINE_SECONDS = 50
+-- Backoff for the automatic poll: each consecutive failed poll doubles the
+-- wait, up to one hour, and never below the configured interval (an interval
+-- already longer than an hour is left alone). A success returns to the
+-- configured interval. Refresh and settings changes are not delayed.
+local MAX_BACKOFF_SECONDS = 3600
+local MAX_COUNTED_FAILURES = 16
 local REQUIRED_COMMANDS = {
     "bash",
     "curl",
@@ -47,6 +53,7 @@ local sequence = 0
 local lastStatus = nil
 local lastGoodStatus = nil
 local activeConfigKey = ""
+local consecutiveFailures = 0
 local refresh
 
 -- A widget can load concurrently with this service. Clear the process-lifetime
@@ -210,7 +217,19 @@ end
 local function applyRefreshInterval()
     local minutes = tonumber(cfg("refresh_interval_minutes")) or 60
     minutes = math.max(1, math.min(1440, minutes))
-    noctalia.setUpdateInterval(minutes * 60 * 1000)
+    local seconds = minutes * 60
+    local backedOff = math.min(seconds * 2 ^ consecutiveFailures, MAX_BACKOFF_SECONDS)
+    noctalia.setUpdateInterval(math.max(seconds, backedOff) * 1000)
+end
+
+-- Record how a poll ended. Only a change in the failure count touches the
+-- host's timer.
+local function recordPollOutcome(succeeded)
+    local failures = if succeeded then 0 else math.min(consecutiveFailures + 1, MAX_COUNTED_FAILURES)
+    if failures ~= consecutiveFailures then
+        consecutiveFailures = failures
+        applyRefreshInterval()
+    end
 end
 
 local function selectedChannel()
@@ -515,18 +534,21 @@ refresh = function(force, forceNetwork)
         end
 
         if result.timedOut or result.exitCode == 124 then
+            recordPollOutcome(false)
             publishError(noctalia.tr("widget.command_timed_out"))
             runPendingRefresh()
             return
         end
 
         if result.stdoutTruncated or result.stderrTruncated then
+            recordPollOutcome(false)
             publishError(noctalia.tr("widget.output_truncated"))
             runPendingRefresh()
             return
         end
 
         if result.exitCode ~= 0 then
+            recordPollOutcome(false)
             local stderr = noctalia.string.trim(tostring(result.stderr or ""))
             if #stderr > 1000 then
                 stderr = stderr:sub(1, 1000) .. "..."
@@ -539,6 +561,7 @@ refresh = function(force, forceNetwork)
         local raw = noctalia.string.trim(tostring(result.stdout or ""))
         local data, decodeError = noctalia.json.decode(raw)
         if type(data) ~= "table" then
+            recordPollOutcome(false)
             local detail = noctalia.tr("widget.invalid_json")
             if decodeError ~= nil and tostring(decodeError) ~= "" then
                 detail = detail .. " " .. tostring(decodeError)
@@ -549,6 +572,12 @@ refresh = function(force, forceNetwork)
         end
 
         local status = normalizeResult(data)
+        -- A stale or error result means Hydra could not be reached.
+        if SUCCESS_STATES[status.state] then
+            recordPollOutcome(true)
+        elseif status.state == "stale" or status.state == "error" then
+            recordPollOutcome(false)
+        end
         if status.state == "error" and lastGoodStatus ~= nil then
             publishError(status.tooltip)
         else
@@ -579,6 +608,7 @@ refresh = function(force, forceNetwork)
     if not launched then
         inFlight = false
         activeForceNetwork = false
+        recordPollOutcome(false)
         publishError(noctalia.tr("widget.command_failed"))
     end
 end
@@ -613,6 +643,7 @@ end
 
 function onConfigChanged()
     configGeneration = configGeneration + 1
+    consecutiveFailures = 0
     applyRefreshInterval()
     local nextConfigKey = resultConfigKey()
     if nextConfigKey ~= activeConfigKey then

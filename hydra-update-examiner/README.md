@@ -312,6 +312,10 @@ cancel a running command when a plugin unloads, so these limits end it instead.
 Temporary Hydra outages keep the last known result visible with a stale age
 when a cached result exists, or produce an error before the first successful
 observation.
+While polls keep failing, the automatic poll interval doubles with each
+consecutive failure, up to one hour and never below the configured interval;
+the next success, a settings change, or a Refresh that succeeds returns it to
+the configured interval. Refresh itself is never delayed by this.
 
 Requests and redirects are restricted to HTTPS, with a five-second connection
 timeout and a 16 MiB response ceiling. Oversized or malformed responses,
