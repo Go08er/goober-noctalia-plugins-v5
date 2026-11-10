@@ -25,7 +25,6 @@ local REQUIRED_COMMANDS = {
     "awk",
     "sed",
     "head",
-    "tr",
     "date",
     "cat",
     "flock",

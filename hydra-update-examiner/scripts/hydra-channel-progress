@@ -1531,7 +1531,7 @@ launched_icon="$(safe_icon "$launched_icon" "rocket")"
 if ! command -v jq >/dev/null 2>&1; then
   emit_without_jq
 fi
-for cmd in curl timeout perl grep awk sed head tr date cat flock mkdir mv rm; do
+for cmd in curl timeout perl grep awk sed head date cat flock mkdir mv rm; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
     fail_json missing_command command "$cmd"
   fi

@@ -260,7 +260,6 @@ on `PATH`:
 - `awk`
 - `sed`
 - `head`
-- `tr`
 - `date`
 - `cat`
 - `flock`
@@ -270,7 +269,7 @@ on `PATH`:
 - `timeout`
 - `xdg-open` for the panel's Open Hydra action
 
-On typical Linux systems, `head`, `tr`, `date`, `cat`, `mkdir`, `mv`,
+On typical Linux systems, `head`, `date`, `cat`, `mkdir`, `mv`,
 and `rm` are supplied by GNU coreutils. The `flock` command is supplied by
 util-linux.
 
