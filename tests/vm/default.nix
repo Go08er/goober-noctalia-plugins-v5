@@ -420,6 +420,15 @@ pkgs.testers.runNixOSTest (
           "grep -Fx 'https://hydra.nixos.org/eval/4242' "
           "/tmp/noctalia-vm-curl.log"
       )
+      # The helper ran to the end: it wrote its cache. A helper that stopped
+      # with "parent process exited" (--parent-pid "$PPID" naming a process
+      # that is not Noctalia's own child shell) never gets this far, and its
+      # stderr only reaches the widget, not the journal, so this is the proof
+      # that the host's command shape works with the parent watch.
+      machine.wait_until_succeeds(
+          "${pkgs.jq}/bin/jq -e '.entry.candidate.id == 4242' "
+          "${cacheRoot}/hydra-update-examiner/state.json"
+      )
       machine.wait_until_succeeds(
           noctalia_command("plugin ${widgetId} all open")
           + " | grep -Fx 'ok: dispatched 2' && "
