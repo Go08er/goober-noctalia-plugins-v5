@@ -8,11 +8,10 @@ python3 hydra-update-examiner/tests/test_request_budget.py
 ```
 
 It runs the helper against a fake `curl` and fixture files and never contacts
-Hydra. The comparison baseline
-is the helper that preceded the cache refactor, vendored as
-`fixtures/hydra-channel-progress.baseline` (Git blob `6c6b255` from commit
-`9be750a`; see `fixtures/README.md`). The suite needs no Git history and runs
-from a shallow clone or a `git archive` export.
+Hydra. The comparison baseline is the helper that preceded the cache refactor,
+vendored as `fixtures/hydra-channel-progress.baseline` (Git blob `6c6b255` from
+commit `9be750a`; see `fixtures/README.md`). The suite needs no Git history and
+runs from a shallow clone or a `git archive` export.
 
 The helper reports facts and stable keys, not wording. Parity tests compare
 readiness, detail, gate, blocker, progress and revision facts

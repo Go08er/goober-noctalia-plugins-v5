@@ -7,8 +7,8 @@ All notable staging changes will be recorded here.
 ### Hydra Update Examiner 0.4.3
 
 - Stop the helper when Noctalia exits or dies. The helper's own parent is the
-  `timeout` wrapper, which outlives Noctalia, so 0.4.2's "stops when the
-  service that started it exits" never happened. The service now passes its
+  `timeout` wrapper, which outlives Noctalia, so 0.4.2's "or when the service
+  that started it exits" never happened. The service now passes its
   process id (Noctalia's), and the helper watches that process as well.
   Disabling, reloading or unloading the plugin still leaves a running helper
   to its 50-second deadline.
@@ -47,13 +47,15 @@ All notable staging changes will be recorded here.
   every check fail with "invalid JSON": the still-running 0.4.3 service passes
   `--parent-pid`, which the 0.4.2 helper cannot handle. Noctalia 5.4.1 offers
   a service no way to reload itself, so this is documented, not worked around.
-- Correct the 0.4.2 notes below, which were wrong in two places. A timeout or
-  plugin unload never cancelled a running request or released the cache lock:
-  Noctalia cannot cancel a running command, so a helper ends only at its own
-  50-second deadline (or the 55-second timeout), which is what bounds the
-  lock. And the helper did not stop "when the service that started it exits"
-  in 0.4.2; that is the first item of this entry. The 0.4.2 entry itself is
-  left as it was published.
+- Correct the 0.4.2 notes below, which overstated two things. They said "A
+  timeout or plugin unload can no longer leave a request running or the cache
+  locked". For a timeout that held in effect: the helper's 50-second deadline
+  and the 55-second `timeout` end it and free the lock before Noctalia's
+  60-second callback timeout fires. Only the unload half was overstated:
+  Noctalia cannot cancel a running command, so an unload never ended a
+  request, and only those deadlines do. And the helper did not stop "or when
+  the service that started it exits" in 0.4.2; that is the first item of this
+  entry. The 0.4.2 entry itself is left as it was published.
 
 ### Wall-in-One companion 0.3.1
 
