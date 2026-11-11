@@ -6,10 +6,12 @@ All notable staging changes will be recorded here.
 
 ### Hydra Update Examiner 0.4.3
 
-- Stop the helper when the plugin's service goes away. The helper's own parent
-  is the `timeout` wrapper, which outlives the service, so 0.4.2's "stops when
-  the service that started it exits" never happened. The service now passes
-  its process id, and the helper watches that process as well.
+- Stop the helper when Noctalia exits or dies. The helper's own parent is the
+  `timeout` wrapper, which outlives Noctalia, so 0.4.2's "stops when the
+  service that started it exits" never happened. The service now passes its
+  process id (Noctalia's), and the helper watches that process as well.
+  Disabling, reloading or unloading the plugin still leaves a running helper
+  to its 50-second deadline.
 - Send a User-Agent naming the plugin, its version and this repository, for
   example `hydra-update-examiner/0.4.3
   (+https://github.com/Go08er/goober-noctalia-plugins-v5)`, so the operators of
@@ -17,9 +19,11 @@ All notable staging changes will be recorded here.
   author.
 - Back off after failed automatic checks. Each failure in a row doubles the
   wait, up to one hour and never shorter than the configured interval; a
-  success or a settings change returns to the interval. A failed Refresh
-  counts too, but Refresh itself is never delayed. With the default 60-minute
-  interval nothing changes.
+  success or a settings change returns to the interval. Only automatic
+  checks count: a failed Refresh does not, though a successful one still
+  returns to the interval, and a busy cache lock (another session fetching)
+  counts as neither. Refresh itself is never delayed. With the default
+  60-minute interval nothing changes.
 - Drop `tr` from the dependencies: nothing used it.
 
 ### Wall-in-One companion 0.3.1

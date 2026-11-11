@@ -299,14 +299,17 @@ The backend makes read-only public requests to `channels.nixos.org`,
 list for candidate identity; Hydra's JSON eval list embeds millions of build
 IDs and is not suitable for a 55-second widget backend. The eval page supplies
 the grouped counts and revision in one response. Public services receive normal
-connection metadata such as IP address and user agent.
+connection metadata such as IP address and user agent. Every request's
+User-Agent names the plugin, its version and the repository URL:
+`hydra-update-examiner/<version> (+https://github.com/Go08er/goober-noctalia-plugins-v5)`.
 
 There is a single in-process polling service and a click cooldown, measured on
 a monotonic clock so that setting the clock back cannot extend it. A bounded,
 single-entry cache and cross-process `flock` prevent overlapping helper
 invocations from stampeding Hydra; each invocation reads the cache only while
 holding the lock. The helper stops itself after 50 seconds, or sooner if the
-service that started it exits. Its requests stay in its process group, so the
+Noctalia process that started it exits or dies. Disabling, reloading or
+unloading the plugin does not stop it; it ends at its 50-second deadline. Its requests stay in its process group, so the
 service's 55-second timeout also ends any request in flight. Noctalia cannot
 cancel a running command when a plugin unloads, so these limits end it instead.
 Temporary Hydra outages keep the last known result visible with a stale age
@@ -315,7 +318,9 @@ observation.
 While polls keep failing, the automatic poll interval doubles with each
 consecutive failure, up to one hour and never below the configured interval;
 the next success, a settings change, or a Refresh that succeeds returns it to
-the configured interval. Refresh itself is never delayed by this.
+the configured interval. A failed Refresh does not count toward it, and
+neither does a busy cache lock (another session fetching). Refresh itself is
+never delayed by this.
 
 Requests and redirects are restricted to HTTPS, with a five-second connection
 timeout and a 16 MiB response ceiling. Oversized or malformed responses,

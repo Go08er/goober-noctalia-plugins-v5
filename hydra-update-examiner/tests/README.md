@@ -7,7 +7,8 @@ suite with:
 python3 hydra-update-examiner/tests/test_request_budget.py
 ```
 
-It uses local HTTP fixtures and never contacts Hydra. The comparison baseline
+It runs the helper against a fake `curl` and fixture files and never contacts
+Hydra. The comparison baseline
 is the helper that preceded the cache refactor, vendored as
 `fixtures/hydra-channel-progress.baseline` (Git blob `6c6b255` from commit
 `9be750a`; see `fixtures/README.md`). The suite needs no Git history and runs
@@ -38,6 +39,15 @@ snapshots, and cover final-gate retries, manual repair, and schema-2 invalidatio
 while offline. An immediate warm-cache poll must use no HTTP requests and at
 most ten jq processes; elapsed time is not a pass/fail threshold. The fake curl
 also checks HTTPS restrictions and oversized-response handling.
+
+Process-lifetime and request-identity tests cover the helper's stop conditions
+and its requests. A production-shape test runs the exact command `service.luau`
+builds under a stand-in service and requires the helper to stop when that
+service is killed (reaped or left as a zombie), and a PID-reuse test requires it
+to stop when the watched PID is taken by another process. Mock-host tests cover the failure
+backoff: only automatic polls count, a busy cache lock is neutral, a command that
+never started counts, and a successful Refresh resets. A User-Agent test requires
+every request to carry `hydra-update-examiner/<version>` and the repository URL.
 
 An opt-in live comparison is available when network access is appropriate:
 
