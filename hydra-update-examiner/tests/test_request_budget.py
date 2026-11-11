@@ -2702,6 +2702,45 @@ class ServiceQueueTests(ServiceHarness):
             monotonic=True,
         )
 
+    def test_a_refresh_after_a_channel_change_is_not_satisfied_by_the_old_forced_poll(self) -> None:
+        """A forced poll for the old channel can't stand in for a Refresh of the new one."""
+        self.run_service(
+            r"""
+            complete(1, "running")
+            monotonicNow += 31
+            onIpc("refresh")                      -- A: a forced poll of the old channel
+            assert(#launches == 2 and activeForceNetwork)
+            assert(string.find(launches[2].command, "'nixos-unstable'", 1, true))
+
+            config.channel_preset = "nixpkgs-unstable"
+            onConfigChanged()
+            monotonicNow += 31                    -- A is still running, past the cooldown
+            onIpc("refresh")                      -- B: Refresh the new channel
+            assert(#launches == 2, "B's poll overlapped A's")
+
+            complete(2, "running")
+            assert(#launches == 3, "the poll for the new settings did not start")
+            assert(string.find(launches[3].command, "'nixpkgs-unstable'", 1, true))
+            assert(
+                string.find(launches[3].command, "--force-refresh", 1, true),
+                "B's Refresh was absorbed by A's forced poll of the old channel"
+            )
+            complete(3, "running")
+            assert(#launches == 3, "one queued Refresh ran twice")
+
+            -- Control: with the settings unchanged, the running forced poll
+            -- does satisfy another Refresh.
+            monotonicNow += 31
+            onIpc("refresh")
+            assert(#launches == 4 and activeForceNetwork)
+            monotonicNow += 31
+            onIpc("refresh")
+            complete(4, "running")
+            assert(#launches == 4, "a same-settings Refresh ran again")
+            """,
+            monotonic=True,
+        )
+
     def test_a_refresh_inside_the_click_cooldown_is_not_queued(self) -> None:
         """The cooldown runs from the start of the running poll, queued or not."""
         self.run_service(

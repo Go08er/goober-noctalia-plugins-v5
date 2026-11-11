@@ -50,6 +50,8 @@ local SUCCESS_STATES = { running = true, close = true, stalled = true, launched 
 
 local inFlight = false
 local activeForceNetwork = false
+-- The configGeneration the running poll was started with.
+local activeGeneration = 0
 local pendingRefresh = false
 local pendingForceNetwork = false
 local configGeneration = 0
@@ -467,8 +469,11 @@ refresh = function(force, forceNetwork)
             -- poll runs waits for it and then runs once, like the poll a
             -- settings change queues; it is not dropped. Duplicate widget
             -- placements can emit the same IPC command in a burst. One
-            -- already-forced fetch satisfies all of them.
-            if forceNetwork and activeForceNetwork then
+            -- already-forced fetch satisfies all of them, but only for the
+            -- settings it was started with: after a channel change the
+            -- running fetch is for the old channel, so the Refresh is queued
+            -- and the rerun for the new settings bypasses the cache too.
+            if forceNetwork and activeForceNetwork and activeGeneration == configGeneration then
                 return
             end
             -- A Refresh click keeps the click cooldown, measured from the
@@ -542,6 +547,7 @@ refresh = function(force, forceNetwork)
     lastStartedMonotonic = monotonicSeconds()
     lastStartedWall = nowSeconds()
     local generation = configGeneration
+    activeGeneration = generation
     local automatic = not force and not forceNetwork
     publishLoading()
 

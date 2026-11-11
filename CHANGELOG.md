@@ -35,7 +35,9 @@ All notable staging changes will be recorded here.
 - A Refresh pressed while a poll is running is queued and runs once when that
   poll ends, instead of being dropped. The 30-second click cooldown still
   applies (a click inside it is refused), and a click while the running poll
-  is itself a Refresh is covered by it.
+  is itself a Refresh with the same settings is covered by it. After a
+  settings change the click is kept, so the poll for the new settings
+  bypasses the caches too.
 - Drop `tr` from the dependencies: nothing used it.
 - After updating in place, restart Noctalia (or disable and enable the plugin).
   Noctalia replaces the plugin's files but keeps the running service on its
