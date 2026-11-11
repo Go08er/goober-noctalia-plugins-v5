@@ -166,8 +166,9 @@ click never starts a second process.
 - Noctalia 5.2 or newer (plugin API 32). On an older host, the catalog's
   release row installs companion 0.1.3 (API 17) instead.
 
-Companion **v0.3.1** is paired with application **v0.4.0** (Nix or Arch
-package), which reports its own install kind. With application **0.3.x** the
+Companion **v0.3.1** is paired with application **v0.4.2** and works with
+every application from **v0.4.0** on (Nix or Arch package), which reports its
+own install kind. With application **0.3.x** the
 companion finds the install by its files alone, and it still works with
 application **v0.1.4**. A later
 app can add the optional status fields listed under
