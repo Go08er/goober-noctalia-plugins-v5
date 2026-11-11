@@ -2325,8 +2325,8 @@ TRANSLATING_HOST = r"""
 """
 
 
-class ServiceBackoffTests(LuauHarness):
-    """After consecutive failed polls the automatic poll interval doubles."""
+class ServiceHarness(LuauHarness):
+    """service.luau on the mock host, with the host's checks appended."""
 
     def run_service(self, checks: str, *, monotonic: bool) -> None:
         prefix = (
@@ -2334,6 +2334,10 @@ class ServiceBackoffTests(LuauHarness):
             + textwrap.dedent(SERVICE_HOST_PREFIX)
         )
         self.run_entry("service.luau", prefix, checks)
+
+
+class ServiceBackoffTests(ServiceHarness):
+    """After consecutive failed polls the automatic poll interval doubles."""
 
     def test_failures_double_the_interval_up_to_an_hour_and_success_resets(self) -> None:
         self.run_service(
@@ -2581,6 +2585,103 @@ class ServiceBackoffTests(LuauHarness):
             onIpc("refresh")
             assert(#launches == before + 3)
             assert(lastInterval() == 4 * MINUTE)
+            """,
+            monotonic=True,
+        )
+
+
+class ServiceQueueTests(ServiceHarness):
+    """A Refresh that arrives while a poll runs waits for it; it is not dropped."""
+
+    FAIL = 'callback({ exitCode = 22, stdout = "", stderr = "x", timedOut = false })'
+
+    def test_refresh_during_a_poll_runs_once_when_it_ends(self) -> None:
+        self.run_service(
+            r"""
+            -- The startup poll is still running when Refresh is pressed.
+            assert(#launches == 1 and inFlight)
+            onIpc("refresh")
+            assert(#launches == 1, "a second poll started while one was running")
+            complete(1, "running")
+            assert(#launches == 2, "the Refresh was dropped")
+            assert(string.find(launches[2].command, "--force-refresh", 1, true), "it must bypass the TTLs")
+            complete(2, "running")
+            assert(#launches == 2, "one Refresh ran twice")
+
+            -- The click cooldown still holds for clicks after the queued poll.
+            onIpc("refresh")
+            assert(#launches == 2, "the cooldown no longer holds")
+
+            -- During a scheduled poll, a burst of Refresh and force-refresh
+            -- events (duplicate placements) is one more poll, not one each.
+            monotonicNow += 60
+            update()
+            assert(#launches == 3 and not string.find(launches[3].command, "--force-refresh", 1, true))
+            onIpc("refresh")
+            onIpc("refresh")
+            onIpc("force-refresh")
+            onIpc("refresh")
+            assert(#launches == 3)
+            complete(3, "running")
+            assert(#launches == 4, "the burst was dropped or doubled")
+            assert(string.find(launches[4].command, "--force-refresh", 1, true))
+            complete(4, "running")
+            assert(#launches == 4)
+            """,
+            monotonic=True,
+        )
+
+    def test_refresh_during_a_refresh_is_satisfied_by_it(self) -> None:
+        self.run_service(
+            r"""
+            complete(1, "running")
+            monotonicNow += 31
+            onIpc("refresh")
+            assert(#launches == 2 and activeForceNetwork)
+            onIpc("refresh")
+            onIpc("force-refresh")
+            complete(2, "running")
+            assert(#launches == 2, "a Refresh that the running Refresh already covers ran again")
+            """,
+            monotonic=True,
+        )
+
+    def test_a_waiting_refresh_survives_a_settings_change_mid_poll(self) -> None:
+        self.run_service(
+            r"""
+            complete(1, "running")
+            monotonicNow += 60
+            update()
+            assert(#launches == 2)
+            onIpc("refresh")
+            config.close_threshold = 80
+            onConfigChanged()
+            complete(2, "running")
+            assert(#launches == 3, "the poll was not repeated")
+            assert(string.find(launches[3].command, "--force-refresh", 1, true), "the Refresh was lost")
+            assert(string.find(launches[3].command, "80", 1, true), "the new settings were not used")
+            """,
+            monotonic=True,
+        )
+
+    def test_a_failed_queued_refresh_does_not_count_toward_the_backoff(self) -> None:
+        self.run_service(
+            rf"""
+            complete(1, "running")
+            config.refresh_interval_minutes = 1
+            onConfigChanged()
+            complete(2, "running")
+            monotonicNow += 60
+            update()
+            onIpc("refresh")
+            local sent = #intervals
+            launches[3].{self.FAIL}   -- the scheduled poll: counts
+            assert(lastInterval() == 2 * 60000)
+            assert(#launches == 4)
+            sent = #intervals
+            launches[4].{self.FAIL}   -- the queued Refresh: does not
+            assert(#intervals == sent, "a failed queued poll counted")
+            assert(lastInterval() == 2 * 60000)
             """,
             monotonic=True,
         )

@@ -457,9 +457,12 @@ end
 
 refresh = function(force, forceNetwork)
     if inFlight then
-        if force then
-            -- Duplicate widget placements can emit the same IPC command in a
-            -- burst. One already-forced fetch satisfies all of them.
+        if force or forceNetwork then
+            -- A Refresh (forceNetwork) or forced poll that arrives while a
+            -- poll runs waits for it and then runs once, like the poll a
+            -- settings change queues; it is not dropped. Duplicate widget
+            -- placements can emit the same IPC command in a burst. One
+            -- already-forced fetch satisfies all of them.
             if forceNetwork and activeForceNetwork then
                 return
             end
@@ -537,9 +540,12 @@ refresh = function(force, forceNetwork)
         activeForceNetwork = false
 
         if generation ~= configGeneration then
+            -- The settings changed under this poll: run again with the new
+            -- ones, keeping a Refresh that was waiting for it.
+            local waitingForceNetwork = pendingForceNetwork
             pendingRefresh = false
             pendingForceNetwork = false
-            refresh(true, false)
+            refresh(true, waitingForceNetwork)
             return
         end
 
