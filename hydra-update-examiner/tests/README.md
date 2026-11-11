@@ -45,14 +45,16 @@ and its requests. A production-shape test runs the exact command `service.luau`
 builds under a stand-in service and requires the helper to stop when that
 service is killed (reaped or left as a zombie), and a PID-reuse test, run in a
 private PID namespace that dies with its runner, requires it to stop when the
-watched PID is taken by another process. That test is skipped, with a warning
-on stderr, where unprivileged PID namespaces are unavailable (a restrictive
-CI runner, for example), and the guard is then not exercised. Mock-host tests
-cover the failure backoff: only polls the host's timer starts count (not the
-startup, settings-change, queued or Refresh polls), a busy cache lock is
-neutral, a command that never started counts, and a successful Refresh resets.
-They also cover a Refresh that arrives while a poll runs, which waits for it.
-A User-Agent test requires every request to carry
+watched PID is taken by another process. That test is skipped, with a warning on
+stderr, where unprivileged PID namespaces are unavailable (a restrictive CI
+runner, for example), and the guard is then not exercised. Mock-host tests cover
+the failure backoff: only polls the host's timer starts count (not the startup,
+settings-change, queued or Refresh polls), a busy cache lock is neutral when the
+helper answers "refresh in progress" but a success when it serves a cache under
+a minute old (a helper test pins both answers), a command that never started
+counts, and a successful Refresh resets. They also cover a Refresh that arrives
+while a poll runs: it waits for it, unless it falls inside the 30-second click
+cooldown. A User-Agent test requires every request to carry
 `hydra-update-examiner/<version>` and the repository URL.
 
 An opt-in live comparison is available when network access is appropriate:

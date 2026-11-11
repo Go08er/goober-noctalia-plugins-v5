@@ -25,8 +25,10 @@ All notable staging changes will be recorded here.
   by Noctalia's timer count. The startup poll, the poll a settings change
   starts, a poll that waited for another to finish and anything started by
   Refresh never count when they fail, though a success of any of them still
-  returns to the interval; a busy cache lock (another session fetching)
-  counts as neither. Refresh itself is never delayed. With the default
+  returns to the interval. While another session holds the cache lock, a poll
+  that gets a fresh cached result (under a minute old) counts as a success,
+  and one that gets only "Another refresh is already in progress" counts as
+  neither. Refresh itself is never delayed. With the default
   60-minute interval nothing changes. The interval setting's description and
   the README say that checks wait longer while they keep failing.
 - A Refresh pressed while a poll is running is queued and runs when that poll

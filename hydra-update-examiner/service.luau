@@ -602,7 +602,10 @@ refresh = function(force, forceNetwork)
         local status = normalizeResult(data)
         -- A stale or error result means Hydra could not be reached, except
         -- refresh_in_progress: another session holds the cache lock and is
-        -- fetching, which says nothing about Hydra.
+        -- fetching, which says nothing about Hydra, so it counts for nothing.
+        -- With the lock held but a cache under a minute old, the helper
+        -- instead returns an ordinary fresh result. That is a success here,
+        -- on purpose: the other session has just fetched successfully.
         if SUCCESS_STATES[status.state] then
             recordPollOutcome(true, automatic)
         elseif

@@ -1631,6 +1631,30 @@ class RequestBudgetTests(unittest.TestCase):
              " (+https://github.com/Go08er/goober-noctalia-plugins-v5)"},
         )
 
+    def test_a_busy_lock_serves_a_fresh_cache_as_success_and_an_old_one_as_in_progress(self) -> None:
+        """What the service counts: fresh cache = ordinary result, old = refresh_in_progress."""
+        self.fixture.run()  # seed the cache at START_TIME
+        holder = subprocess.Popen(["flock", str(self.fixture.lock_file), "sleep", "30"])
+        try:
+            deadline = time.monotonic() + 5
+            while lock_is_free(self.fixture.lock_file) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertFalse(lock_is_free(self.fixture.lock_file), "the holder has no lock")
+            self.fixture.clear_requests()
+            self.fixture.set_now(START_TIME + 10)
+            fresh, _ = self.fixture.run()
+            self.assertFalse(fresh["stale"])
+            self.assertEqual(fresh["error"], "")
+            self.assertIn(fresh["state"], ("running", "close", "stalled", "launched"))
+            self.fixture.set_now(START_TIME + 200)
+            old, _ = self.fixture.run()
+            self.assertEqual(old["state"], "stale")
+            self.assertEqual(old["error"], "refresh_in_progress")
+            self.assertEqual(self.fixture.requests(), [])
+        finally:
+            holder.terminate()
+            holder.wait(timeout=5)
+
     def test_a_helper_read_from_stdin_still_answers_without_a_version(self) -> None:
         """bash -s < helper has no script path: no version, but a normal answer."""
         self.fixture.clear_requests()
@@ -2576,6 +2600,31 @@ class ServiceBackoffTests(ServiceHarness):
             update()
             complete(#launches, "stale")
             assert(lastInterval() == 16 * MINUTE)
+            """,
+            monotonic=True,
+        )
+
+    def test_a_fresh_cached_answer_under_a_busy_lock_is_a_success(self) -> None:
+        """The helper serves a cache under a minute old as an ordinary result."""
+        self.run_service(
+            r"""
+            local MINUTE = 60000
+            complete(1, "running")
+            config.refresh_interval_minutes = 1
+            onConfigChanged()
+            complete(2, "running")
+            for _ = 1, 2 do
+                monotonicNow += 60
+                update()
+                launches[#launches].callback({ exitCode = 22, stdout = "", stderr = "x", timedOut = false })
+            end
+            assert(lastInterval() == 4 * MINUTE)
+            -- The answer for a busy lock with a fresh cache is not marked
+            -- refresh_in_progress (see the helper test): it is a success.
+            monotonicNow += 60
+            update()
+            complete(#launches, "running")
+            assert(lastInterval() == MINUTE, "a fresh cached answer did not reset: " .. tostring(lastInterval()))
             """,
             monotonic=True,
         )

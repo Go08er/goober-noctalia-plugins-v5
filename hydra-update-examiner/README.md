@@ -332,10 +332,14 @@ Only polls that Noctalia's timer starts count. These do not count when they
 fail: the poll at startup, the poll a settings change starts (or re-runs), a
 poll that was waiting for another to finish, and anything started by Refresh.
 So after starting without a network, the first failed timer poll is the first
-to count. A busy cache lock (another session fetching) counts as neither a
-failure nor a success. A poll of any kind that succeeds, or a settings change,
-returns the interval to the configured one. Refresh itself is never delayed by
-this.
+to count. When another session holds the cache lock (it is fetching), the
+helper answers from the cache. If the cache is younger than a minute that is an
+ordinary fresh result, so it counts as a success: another session has just
+fetched successfully. If the cache is older, or there is none, the answer is
+"Another refresh is already in progress" (stale or error), which says nothing
+about Hydra and counts as neither a failure nor a success. A poll of any kind
+that succeeds, or a settings change, returns the interval to the configured
+one. Refresh itself is never delayed by this.
 
 Requests and redirects are restricted to HTTPS, with a five-second connection
 timeout and a 16 MiB response ceiling. Oversized or malformed responses,
