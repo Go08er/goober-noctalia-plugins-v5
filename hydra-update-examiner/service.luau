@@ -22,8 +22,11 @@ local HELPER_DEADLINE_SECONDS = 50
 -- Backoff for the automatic poll: each consecutive failed poll doubles the
 -- wait, up to one hour, and never below the configured interval (an interval
 -- already longer than an hour is left alone). A success returns to the
--- configured interval. Only automatic polls count: a failed Refresh or other
--- forced poll changes nothing. Refresh and settings changes are not delayed.
+-- configured interval. Only polls the host's timer starts (update()) count.
+-- The startup poll, the poll a settings change starts (and the re-run of one
+-- it interrupted), a queued poll and anything started by Refresh or
+-- force-refresh are forced polls: their failures change nothing, though a
+-- success of any poll resets. Refresh and settings changes are not delayed.
 local MAX_BACKOFF_SECONDS = 3600
 local MAX_COUNTED_FAILURES = 16
 local REQUIRED_COMMANDS = {
@@ -227,8 +230,10 @@ end
 
 -- Record how a poll ended. Only a change in the failure count touches the
 -- host's timer.
--- Only automatic polls count toward the backoff when they fail; a forced poll
--- (Refresh, IPC) that fails changes nothing, but one that succeeds still
+--
+-- Only automatic polls count toward the backoff when they fail: those the
+-- host's timer starts. Every forced poll (startup, settings change, queued,
+-- Refresh, IPC) that fails changes nothing, but one that succeeds still
 -- returns to the configured interval.
 local function recordPollOutcome(succeeded, automatic)
     if not succeeded and not automatic then

@@ -2687,6 +2687,54 @@ class ServiceQueueTests(ServiceHarness):
         )
 
 
+class ServiceBackoffCountingTests(ServiceHarness):
+    """Which polls count: only the ones the host's timer starts (update())."""
+
+    FAIL = ServiceQueueTests.FAIL
+
+    def test_the_startup_poll_never_counts(self) -> None:
+        self.run_service(
+            rf"""
+            local sent = #intervals
+            assert(#launches == 1)
+            launches[1].{self.FAIL}
+            assert(#intervals == sent, "a failed startup poll counted")
+            -- The first failed timer poll is the first to count.
+            monotonicNow += 60
+            update()
+            launches[2].{self.FAIL}
+            assert(#intervals == sent + 1, "a failed timer poll did not count")
+            """,
+            monotonic=True,
+        )
+
+    def test_the_poll_a_settings_change_starts_never_counts(self) -> None:
+        self.run_service(
+            rf"""
+            complete(1, "running")
+            config.refresh_interval_minutes = 1
+            onConfigChanged()
+            assert(#launches == 2)
+            local sent = #intervals
+            launches[2].{self.FAIL}
+            assert(#intervals == sent, "a failed settings-change poll counted")
+            assert(lastInterval() == 60000)
+
+            -- Nor does the re-run of a poll a settings change interrupted.
+            monotonicNow += 60
+            update()
+            onConfigChanged()
+            sent = #intervals
+            launches[3].{self.FAIL}
+            assert(#launches == 4, "the interrupted poll was not re-run")
+            assert(#intervals == sent)
+            launches[4].{self.FAIL}
+            assert(#intervals == sent, "a failed re-run counted")
+            """,
+            monotonic=True,
+        )
+
+
 class ServiceTranslationTests(LuauHarness):
     """HUE-1: the service turns helper facts and keys into translated text."""
 

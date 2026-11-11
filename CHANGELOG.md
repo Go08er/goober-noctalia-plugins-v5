@@ -19,9 +19,11 @@ All notable staging changes will be recorded here.
   author.
 - Back off after failed automatic checks. Each failure in a row doubles the
   wait, up to one hour and never shorter than the configured interval; a
-  success or a settings change returns to the interval. Only automatic
-  checks count: a failed Refresh does not, though a successful one still
-  returns to the interval, and a busy cache lock (another session fetching)
+  success or a settings change returns to the interval. Only polls started
+  by Noctalia's timer count. The startup poll, the poll a settings change
+  starts, a poll that waited for another to finish and anything started by
+  Refresh never count when they fail, though a success of any of them still
+  returns to the interval; a busy cache lock (another session fetching)
   counts as neither. Refresh itself is never delayed. With the default
   60-minute interval nothing changes.
 - Drop `tr` from the dependencies: nothing used it.

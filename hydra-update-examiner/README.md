@@ -316,11 +316,15 @@ Temporary Hydra outages keep the last known result visible with a stale age
 when a cached result exists, or produce an error before the first successful
 observation.
 While polls keep failing, the automatic poll interval doubles with each
-consecutive failure, up to one hour and never below the configured interval;
-the next success, a settings change, or a Refresh that succeeds returns it to
-the configured interval. A failed Refresh does not count toward it, and
-neither does a busy cache lock (another session fetching). Refresh itself is
-never delayed by this.
+consecutive failure, up to one hour and never below the configured interval.
+Only polls that Noctalia's timer starts count. These do not count when they
+fail: the poll at startup, the poll a settings change starts (or re-runs), a
+poll that was waiting for another to finish, and anything started by Refresh.
+So after starting without a network, the first failed timer poll is the first
+to count. A busy cache lock (another session fetching) counts as neither a
+failure nor a success. A poll of any kind that succeeds, or a settings change,
+returns the interval to the configured one. Refresh itself is never delayed by
+this.
 
 Requests and redirects are restricted to HTTPS, with a five-second connection
 timeout and a 16 MiB response ceiling. Oversized or malformed responses,
