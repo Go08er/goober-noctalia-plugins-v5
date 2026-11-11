@@ -22,6 +22,7 @@ import sys
 import tempfile
 import textwrap
 import time
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -1579,10 +1580,47 @@ class RequestBudgetTests(unittest.TestCase):
 
     def user_agent_through(self, helper: Path) -> set[str]:
         self.fixture.clear_requests()
-        self.fixture.run(helper=helper, extra_args=("--force-refresh",))
+        _, completed = self.fixture.run(helper=helper, extra_args=("--force-refresh",))
+        self.last_stderr = completed.stderr
         agents = set(self.fixture.user_agents())
         self.assertTrue(self.fixture.requests())
         return agents
+
+    def test_an_orphaned_helper_makes_no_further_request_within_a_stage(self) -> None:
+        """Stable-alias discovery asks for several candidates in a row.
+
+        The parent dies during the second request. The stage-boundary check
+        is not reached before the next candidate, so only the check made
+        before each request keeps it from asking again.
+        """
+        # No candidate is in the listing, so each one is asked for in turn.
+        self.fixture.set_channel_listing()
+        parent = subprocess.Popen(
+            ["bash", "-c", '"$0" --channel nixos-stable >/dev/null 2>&1 & echo "$!"; wait', str(HELPER)],
+            cwd=REPOSITORY,
+            env=self.fixture.environment(HYDRA_FAKE_DELAY="1.5", HYDRA_FAKE_FAIL_PATTERN="git-revision"),
+            text=True,
+            stdout=subprocess.PIPE,
+            start_new_session=True,
+        )
+        try:
+            assert parent.stdout is not None
+            helper = Path(f"/proc/{int(parent.stdout.readline())}")
+            deadline = time.monotonic() + 15
+            while len(self.fixture.requests()) < 2 and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual(len(self.fixture.requests()), 2, self.fixture.requests())
+            parent.kill()
+            parent.wait(timeout=5)
+            deadline = time.monotonic() + 15
+            while helper.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertFalse(helper.exists(), "orphaned helper kept running")
+            self.assertEqual(len(self.fixture.requests()), 2, self.fixture.requests())
+            self.assertTrue(lock_is_free(self.fixture.lock_file))
+        finally:
+            parent.stdout.close()
+            kill_session(parent.pid)
 
     def test_a_symlinked_helper_reads_its_own_plugins_manifest(self) -> None:
         """The version comes from the real script's plugin, not from the link's neighbor."""
@@ -1607,6 +1645,31 @@ class RequestBudgetTests(unittest.TestCase):
             with self.subTest(link=link.name):
                 self.assertEqual(self.user_agent_through(link), want)
 
+    def test_only_an_exact_version_line_names_a_version(self) -> None:
+        """Anything but version = "x.y.z" alone on its line is left out, not guessed."""
+        bare = {
+            "User-Agent: hydra-update-examiner"
+            " (+https://github.com/Go08er/goober-noctalia-plugins-v5)"
+        }
+        for name, manifest in (
+            ("pre-release", 'version = "0.5.0-rc.1"\n'),
+            ("no spaces", 'version="0.4.3"\n'),
+            ("crlf", 'version = "0.4.3"\r\n'),
+            ("comment", 'version = "0.4.3" # note\n'),
+            ("space inside", 'version = "a b"\n'),
+            ("two parts", 'version = "0.4"\n'),
+            ("indented", ' version = "0.4.3"\n'),
+            ("single quotes", "version = '0.4.3'\n"),
+        ):
+            with self.subTest(manifest=name):
+                plugin = self.fixture.root / f"odd-{name.replace(' ', '-')}"
+                (plugin / "scripts").mkdir(parents=True)
+                copy = plugin / "scripts" / "hydra-channel-progress"
+                shutil.copy(HELPER, copy)
+                (plugin / "plugin.toml").write_bytes(manifest.encode())
+                self.assertEqual(self.user_agent_through(copy), bare)
+                self.assertEqual(self.last_stderr, "")
+
     def test_a_helper_without_its_manifest_sends_no_version(self) -> None:
         """No readable plugin.toml next to scripts/: the name and source only."""
         lone = self.fixture.root / "lone" / "scripts"
@@ -1618,6 +1681,8 @@ class RequestBudgetTests(unittest.TestCase):
             {"User-Agent: hydra-update-examiner"
              " (+https://github.com/Go08er/goober-noctalia-plugins-v5)"},
         )
+        # Looking for the manifest must not leak "No such file" onto stderr.
+        self.assertEqual(self.last_stderr, "")
         # A link to that copy follows it, and so reads the copy's manifest.
         (lone.parent / "plugin.toml").write_text('version = "9.9.9"\n', encoding="utf-8")
         elsewhere = self.fixture.root / "elsewhere" / "scripts"
@@ -1654,6 +1719,51 @@ class RequestBudgetTests(unittest.TestCase):
         finally:
             holder.terminate()
             holder.wait(timeout=5)
+
+    def declared_dependencies(self) -> list[str]:
+        manifest = tomllib.loads((PLUGIN / "plugin.toml").read_text(encoding="utf-8"))
+        return list(manifest["dependencies"])
+
+    def test_the_service_requires_exactly_the_declared_dependencies(self) -> None:
+        """tr (or anything undeclared) must not come back as a hard requirement."""
+        source = (PLUGIN / "service.luau").read_text(encoding="utf-8")
+        block = re.search(r"local REQUIRED_COMMANDS = \{(.*?)\n\}", source, re.DOTALL)
+        assert block is not None
+        required = re.findall(r'"([^"]+)"', block.group(1))
+        # xdg-open is only needed to open Hydra in a browser, and is checked there.
+        declared = [name for name in self.declared_dependencies() if name != "xdg-open"]
+        self.assertEqual(sorted(required), sorted(declared))
+        self.assertNotIn("tr", required)
+
+    def test_the_helper_checks_exactly_the_declared_commands(self) -> None:
+        """Its own loop: the manifest minus bash (itself), jq (checked first) and xdg-open."""
+        text = HELPER.read_text(encoding="utf-8")
+        loop = re.search(r"^for cmd in ([a-z ]+); do$", text, re.MULTILINE)
+        assert loop is not None
+        checked = loop.group(1).split()
+        declared = [
+            name for name in self.declared_dependencies()
+            if name not in ("bash", "jq", "xdg-open")
+        ]
+        self.assertEqual(sorted(checked), sorted(declared))
+        self.assertIn("command -v jq", text)
+
+    def test_the_helper_runs_with_only_the_declared_commands_on_its_path(self) -> None:
+        """A PATH holding just the declared commands (plus the fake curl's own) is enough."""
+        only = self.fixture.root / "only-declared"
+        only.mkdir()
+        # wc and sleep are used by the test's fake curl, not by the helper.
+        wanted = [n for n in self.declared_dependencies() if n != "xdg-open"]
+        for name in wanted + ["wc", "sleep"]:
+            found = shutil.which(name) if name != "curl" else str(self.fixture.bin / "curl")
+            self.assertIsNotNone(found, name)
+            (only / name).symlink_to(found)
+        env = self.fixture.environment()
+        env["PATH"] = str(only)
+        payload, completed = self.fixture.run(env=env, extra_args=("--force-refresh",))
+        self.assertEqual(completed.stderr, "")
+        self.assertNotEqual(payload["state"], "error", payload)
+        self.assertTrue(self.fixture.requests())
 
     def test_a_helper_read_from_stdin_still_answers_without_a_version(self) -> None:
         """bash -s < helper has no script path: no version, but a normal answer."""
@@ -2281,12 +2391,12 @@ class ProductionShapeTests(LuauHarness):
         finally:
             if runner is not None:
                 if runner.poll() is None:
-                    # unshare itself. --kill-child makes its death take the
-                    # namespace's init, and so everything inside, with it.
+                    # runner is the unshare process itself. --kill-child makes
+                    # its death take the namespace's init, and so everything
+                    # inside, with it.
                     runner.kill()
                     runner.wait(timeout=5)
             fixture.close()
-
 
     def test_killing_the_namespace_runner_takes_the_namespace_down(self) -> None:
         """The cleanup of the PID-reuse test leaves nothing running."""
@@ -2827,6 +2937,50 @@ class ServiceQueueTests(ServiceHarness):
             launches[4].{self.FAIL}   -- the queued Refresh: does not
             assert(#intervals == sent, "a failed queued poll counted")
             assert(lastInterval() == 2 * 60000)
+            """,
+            monotonic=True,
+        )
+
+
+class ServiceDependencyTests(ServiceHarness):
+    """The mock host's commandExists always says yes; here it does not."""
+
+    def test_commands_the_plugin_does_not_declare_are_not_required(self) -> None:
+        self.run_service(
+            r"""
+            complete(1, "running")
+            -- A system without tr (or with no browser opener) still polls.
+            noctalia.commandExists = function(command)
+                return command ~= "tr" and command ~= "xdg-open"
+            end
+            monotonicNow += 60
+            update()
+            assert(#launches == 2, "a missing undeclared command stopped the poll")
+            """,
+            monotonic=True,
+        )
+
+    def test_a_missing_declared_command_is_reported_and_is_not_a_failed_poll(self) -> None:
+        self.run_service(
+            r"""
+            local MINUTE = 60000
+            complete(1, "running")
+            config.refresh_interval_minutes = 1
+            onConfigChanged()
+            complete(2, "running")
+            local sent = #intervals
+            noctalia.commandExists = function(command) return command ~= "curl" end
+            monotonicNow += 60
+            update()
+            assert(#launches == 2, "a poll started without curl")
+            local status = stateValues["hydra_status"]
+            -- With a last good result on hand the error shows as a stale one.
+            assert(status.state == "stale" or status.state == "error", tostring(status.state))
+            assert(
+                string.find(tostring(status.error), "widget.missing_dependency", 1, true),
+                "the missing command was not reported: " .. tostring(status.error)
+            )
+            assert(#intervals == sent, "a missing command counted toward the backoff")
             """,
             monotonic=True,
         )
