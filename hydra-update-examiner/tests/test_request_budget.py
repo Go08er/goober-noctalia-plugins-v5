@@ -459,7 +459,9 @@ class FixtureRun:
         return rows
 
     def clear_requests(self) -> None:
+        """Forget the requests so far: the request log and the User-Agent log."""
         self.log.write_text("", encoding="utf-8")
+        self.log.with_name(self.log.name + ".agents").write_text("", encoding="utf-8")
 
     def user_agents(self) -> list[str]:
         """The User-Agent header of each request, in order (empty if none sent)."""
@@ -1563,6 +1565,16 @@ class RequestBudgetTests(unittest.TestCase):
             ]
             * len(requests),
         )
+
+    def test_clearing_the_requests_clears_their_user_agents_too(self) -> None:
+        self.fixture.run()
+        self.assertTrue(self.fixture.requests())
+        self.assertEqual(len(self.fixture.user_agents()), len(self.fixture.requests()))
+        self.fixture.clear_requests()
+        self.assertEqual(self.fixture.requests(), [])
+        self.assertEqual(self.fixture.user_agents(), [])
+        self.fixture.run(extra_args=("--force-refresh",))
+        self.assertEqual(len(self.fixture.user_agents()), len(self.fixture.requests()))
 
     def test_malformed_eval_counts_use_the_stale_fallback(self) -> None:
         """H-5: HTML counts are bounded decimals, validated before arithmetic."""
