@@ -1631,6 +1631,25 @@ class RequestBudgetTests(unittest.TestCase):
              " (+https://github.com/Go08er/goober-noctalia-plugins-v5)"},
         )
 
+    def test_a_helper_read_from_stdin_still_answers_without_a_version(self) -> None:
+        """bash -s < helper has no script path: no version, but a normal answer."""
+        self.fixture.clear_requests()
+        for command in (["bash", "-s", "--", "--channel", "nixos-unstable", "--force-refresh"],):
+            with HELPER.open("rb") as script:
+                completed = subprocess.run(
+                    command, stdin=script, cwd=REPOSITORY, env=self.fixture.environment(),
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    timeout=20, check=False,
+                )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertEqual(json.loads(completed.stdout.splitlines()[-1])["channel"], "nixos-unstable")
+        self.assertTrue(self.fixture.requests())
+        self.assertEqual(
+            set(self.fixture.user_agents()),
+            {"User-Agent: hydra-update-examiner"
+             " (+https://github.com/Go08er/goober-noctalia-plugins-v5)"},
+        )
+
     def test_malformed_eval_counts_use_the_stale_fallback(self) -> None:
         """H-5: HTML counts are bounded decimals, validated before arithmetic."""
         self.fixture.run()

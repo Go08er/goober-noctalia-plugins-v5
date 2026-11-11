@@ -21,13 +21,15 @@ user_agent="hydra-update-examiner (${USER_AGENT_SOURCE})"
   manifest_line=""
   # Follow symbolic links so a link to this script still reads this plugin's
   # manifest, not one next to the link. readlink is not a listed dependency
-  # and perl is, so perl reads each link. A link that cannot be followed (or a
-  # chain longer than 40) leaves the version out.
-  manifest_script="${BASH_SOURCE[0]}"
-  manifest_links=0
+  # and perl is, so perl reads each link. A link that cannot be followed
+  # leaves the version out. There is no cap on the chain: the kernel stops
+  # path resolution at 40 links, so bash cannot even start a longer chain, and
+  # a loop or dangling link never reaches this code. BASH_SOURCE[0] is unset
+  # when the script comes from stdin (bash -s, bash -c), where no path is
+  # known and the version is likewise left out.
+  manifest_script="${BASH_SOURCE[0]:-}"
   while [[ -n "$manifest_script" && -L "$manifest_script" ]]; do
-    if (( manifest_links++ >= 40 )) \
-      || ! manifest_target="$(perl -e 'print readlink($ARGV[0]) // exit 1' -- "$manifest_script")" \
+    if ! manifest_target="$(perl -e 'print readlink($ARGV[0]) // exit 1' -- "$manifest_script")" \
       || [[ -z "$manifest_target" ]]; then
       manifest_script=""
     elif [[ "$manifest_target" == /* || "$manifest_script" != */* ]]; then
