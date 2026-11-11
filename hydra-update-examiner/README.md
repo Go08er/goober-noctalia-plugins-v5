@@ -319,9 +319,10 @@ single-entry cache and cross-process `flock` prevent overlapping helper
 invocations from stampeding Hydra; each invocation reads the cache only while
 holding the lock. The helper stops itself after 50 seconds, or sooner if the
 Noctalia process that started it exits or dies. Disabling, reloading or
-unloading the plugin does not stop it; it ends at its 50-second deadline. Its requests stay in its process group, so the
-service's 55-second timeout also ends any request in flight. Noctalia cannot
-cancel a running command when a plugin unloads, so these limits end it instead.
+unloading the plugin does not stop it; it ends at its 50-second deadline. Its
+requests stay in its process group, so the service's 55-second timeout also ends
+any request in flight. Noctalia cannot cancel a running command when a plugin
+unloads, so these limits end it instead.
 Temporary Hydra outages keep the last known result visible with a stale age
 when a cached result exists, or produce an error before the first successful
 observation.
