@@ -14,8 +14,8 @@ catalogs; add it as a custom Git source using one of the methods below.
 
 | Plugin | Version | Status |
 | --- | --- | --- |
-| `goober/hydra-update-examiner` | `0.4.2` | API 15 minimum, streamlined v5 settings |
-| `goober/wall-in-one` | `0.3.0` | **Pre-alpha, in testing.** API 32 minimum (hosts at API 17–31 get `0.1.3`); launcher and thin client for the [Wall-in-One](https://github.com/Go08er/wall-in-one) app, which is also pre-alpha |
+| `goober/hydra-update-examiner` | `0.4.3` | API 15 minimum, streamlined v5 settings |
+| `goober/wall-in-one` | `0.3.1` | **Pre-alpha, in testing.** API 32 minimum (hosts at API 17–31 get `0.1.3`); launcher and thin client for the [Wall-in-One](https://github.com/Go08er/wall-in-one) app, which is also pre-alpha |
 
 ## Repository layout
 
@@ -174,7 +174,7 @@ disable the Git source while developing if you want to avoid that ambiguity.
 
 ### Wall-in-One boundary
 
-Wall-in-One `0.3.0` is a thin client. Every wallpaper capability — library
+Wall-in-One `0.3.1` is a thin client. Every wallpaper capability — library
 scanning, still/video pairing, playlists, providers, palette generation, and
 the video renderer — belongs to the standalone
 [Wall-in-One](https://github.com/Go08er/wall-in-one) GTK4 application. The

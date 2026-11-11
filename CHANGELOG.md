@@ -2,6 +2,32 @@
 
 All notable staging changes will be recorded here.
 
+## 2026-11-10 — HUE 0.4.3 and Wall-in-One companion 0.3.1
+
+### Hydra Update Examiner 0.4.3
+
+- Stop the helper when the plugin's service goes away. The helper's own parent
+  is the `timeout` wrapper, which outlives the service, so 0.4.2's "stops when
+  the service that started it exits" never happened. The service now passes
+  its process id, and the helper watches that process as well.
+- Send a User-Agent naming the plugin, its version and this repository, for
+  example `hydra-update-examiner/0.4.3
+  (+https://github.com/Go08er/goober-noctalia-plugins-v5)`, so the operators of
+  Hydra and the channel servers can tell its requests apart and reach the
+  author.
+- Back off after failed automatic checks. Each failure in a row doubles the
+  wait, up to one hour and never shorter than the configured interval; a
+  success or a settings change returns to the interval. A failed Refresh
+  counts too, but Refresh itself is never delayed. With the default 60-minute
+  interval nothing changes.
+- Drop `tr` from the dependencies: nothing used it.
+
+### Wall-in-One companion 0.3.1
+
+- The panel's **Library** link, **Review** on the skipped-wallpapers banner
+  and plain **Open Wall-in-One** opened the app's Store. They now open its
+  Library (the `media` page, which every supported app accepts).
+
 ## 2026-10-19 — Wall-in-One companion 0.3.0
 
 ### Wall-in-One companion 0.3.0

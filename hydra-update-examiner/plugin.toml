@@ -1,6 +1,6 @@
 id = "goober/hydra-update-examiner"
 name = "Hydra Update Examiner"
-version = "0.4.2"
+version = "0.4.3"
 plugin_api = 15
 author = "goober"
 license = "MIT"

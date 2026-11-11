@@ -158,7 +158,7 @@ class ThinClientContract(unittest.TestCase):
         manifest = tomllib.loads(manifest_source)
         self.assertEqual(manifest["id"], "goober/wall-in-one")
         self.assertEqual(manifest["name"], "Wall-in-One")
-        self.assertEqual(manifest["version"], "0.3.0")
+        self.assertEqual(manifest["version"], "0.3.1")
         # Noctalia 5.2's level: modules (22), context menus (28) and
         # container tooltips (32). Older hosts get 0.1.3 from catalog.toml.
         self.assertEqual(manifest["plugin_api"], 32)
