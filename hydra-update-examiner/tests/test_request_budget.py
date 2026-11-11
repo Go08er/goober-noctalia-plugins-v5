@@ -2439,13 +2439,8 @@ class ServiceBackoffTests(LuauHarness):
             launches[#launches].callback({ exitCode = 22, stdout = "", stderr = "x", timedOut = false })
             assert(lastInterval() == 16 * MINUTE)
 
-            -- A successful forced poll resets it.
-            monotonicNow += 31
-            onIpc("refresh")
-            complete(#launches, "running")
-            assert(lastInterval() == MINUTE, "a successful Refresh did not reset: " .. tostring(lastInterval()))
-
-            -- Changing a setting starts over.
+            -- Changing a setting starts over. The count is still 16 minutes'
+            -- worth here: no success has come in between to reset it.
             monotonicNow += 31
             onConfigChanged()
             assert(lastInterval() == MINUTE, "settings change kept the backoff")
@@ -2453,6 +2448,60 @@ class ServiceBackoffTests(LuauHarness):
             monotonic=True,
         )
 
+    def test_a_settings_change_returns_a_backed_off_poll_to_the_interval(self) -> None:
+        """With no success in between, so only the settings change can reset it."""
+        self.run_service(
+            r"""
+            local MINUTE = 60000
+            for _, minutes in ipairs({ 1, 30 }) do
+                config.refresh_interval_minutes = minutes
+                onConfigChanged()
+                -- Let the polls the change started finish (a success each).
+                while inFlight do
+                    complete(#launches, "running")
+                end
+                for _ = 1, 3 do
+                    monotonicNow += 60
+                    update()
+                    launches[#launches].callback({ exitCode = 22, stdout = "", stderr = "x", timedOut = false })
+                end
+                local backedOff = math.min(minutes * 8, 60)
+                assert(
+                    lastInterval() == backedOff * MINUTE,
+                    minutes .. " minutes backed off to " .. tostring(lastInterval())
+                )
+                onConfigChanged()
+                assert(
+                    lastInterval() == minutes * MINUTE,
+                    minutes .. " minutes kept the backoff after a settings change: "
+                        .. tostring(lastInterval())
+                )
+            end
+            """,
+            monotonic=True,
+        )
+
+    def test_a_successful_refresh_resets_the_backoff(self) -> None:
+        self.run_service(
+            r"""
+            local MINUTE = 60000
+            complete(1, "running")
+            config.refresh_interval_minutes = 1
+            onConfigChanged()
+            complete(2, "running")
+            for _ = 1, 3 do
+                monotonicNow += 60
+                update()
+                launches[#launches].callback({ exitCode = 22, stdout = "", stderr = "x", timedOut = false })
+            end
+            assert(lastInterval() == 8 * MINUTE)
+            monotonicNow += 31
+            onIpc("refresh")
+            complete(#launches, "running")
+            assert(lastInterval() == MINUTE, "a successful Refresh did not reset: " .. tostring(lastInterval()))
+            """,
+            monotonic=True,
+        )
 
     def test_a_busy_cache_lock_is_neither_a_failure_nor_a_success(self) -> None:
         self.run_service(
