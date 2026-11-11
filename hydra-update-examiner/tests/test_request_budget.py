@@ -1965,6 +1965,13 @@ SERVICE_HOST_PREFIX = r"""
         error = "refresh_in_progress",
         observedAt = 1700000000,
     }
+    -- The helper refusing a request for a reason of its own: not a busy lock.
+    decoded["refused_error"] = {
+        state = "error",
+        text = "ERR",
+        channel = "nixos-unstable",
+        error = "unsupported_channel",
+    }
     decoded["busy_error"] = {
         state = "error",
         text = "ERR",
@@ -2341,7 +2348,8 @@ class ServiceBackoffTests(LuauHarness):
             assert(lastInterval() == MINUTE, "a success keeps the configured interval")
 
             -- Failures of every kind: exit code, timeout, bad JSON, a helper
-            -- that answers with its stale cache. (A command that never started
+            -- that answers with its stale cache or with an error of its own,
+            -- and output the host cut short. (A command that never started
             -- has its own test.)
             local function failWith(kind)
                 monotonicNow += 60
@@ -2356,10 +2364,16 @@ class ServiceBackoffTests(LuauHarness):
                     callback({ exitCode = 0, stdout = "not json", stderr = "", timedOut = false })
                 elseif kind == "stale" then
                     complete(index, "stale")
+                elseif kind == "error" then
+                    complete(index, "refused_error")
+                elseif kind == "truncated" then
+                    callback({ exitCode = 0, stdout = "running", stderr = "", timedOut = false, stdoutTruncated = true })
+                elseif kind == "stderr truncated" then
+                    callback({ exitCode = 0, stdout = "running", stderr = "x", timedOut = false, stderrTruncated = true })
                 end
             end
             local expected = { 2, 4, 8, 16, 32, 60, 60 }
-            local kinds = { "exit", "timeout", "json", "stale", "exit", "exit", "exit" }
+            local kinds = { "exit", "timeout", "json", "stale", "error", "truncated", "stderr truncated" }
             for i, minutes in ipairs(expected) do
                 failWith(kinds[i])
                 assert(
