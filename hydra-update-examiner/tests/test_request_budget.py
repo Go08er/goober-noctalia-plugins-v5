@@ -1504,6 +1504,48 @@ class RequestBudgetTests(unittest.TestCase):
                 self.assertEqual(completed.stderr, "")
                 self.assertEqual(self.fixture.requests(), [])
 
+    def error_param_snippet(self) -> str:
+        """The helper's placeholder plumbing and fail_json, cut out as bash source."""
+        text = HELPER.read_text(encoding="utf-8")
+        plumbing = text[text.index("readonly JQ_ERROR_PARAMS"):text.index("emit_without_jq()")]
+        start = text.index("fail_json() {")
+        fail_json = text[start:text.index("\n}\n", start) + 3]
+        return "stalled_icon=i stalled_color=c channel=ch\n" + plumbing + fail_json
+
+    def run_error_snippet(self, body: str) -> str:
+        completed = subprocess.run(
+            ["bash", "-c", self.error_param_snippet() + "\n" + body],
+            text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20, check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stderr, "")
+        return completed.stdout.strip()
+
+    def test_error_placeholders_are_values_even_when_odd(self) -> None:
+        """A NAME without a VALUE is "", and no value is ever a jq option."""
+        for call, want in (
+            ("fail_json k name", {"name": ""}),
+            ("fail_json k name ''", {"name": ""}),
+            ("fail_json k name --bogus", {"name": "--bogus"}),
+            ("fail_json k a 1 b", {"a": "1", "b": ""}),
+            ("fail_json k", {}),
+        ):
+            with self.subTest(call=call):
+                payload = json.loads(self.run_error_snippet(call))
+                self.assertEqual(payload["errorParams"], want)
+                self.assertEqual(payload["error"], "k")
+
+    def test_render_status_reads_its_placeholders_like_fail_json(self) -> None:
+        """Both paths share one reader, so hostile values cannot reach jq's parser."""
+        out = self.run_error_snippet(
+            'build_error_param_args channel --bogus project; '
+            "jq -cn --arg x 1 \"${error_param_args[@]}\" \"$JQ_ERROR_PARAMS\"' error_params'"
+        )
+        self.assertEqual(json.loads(out), {"channel": "--bogus", "project": ""})
+        text = HELPER.read_text(encoding="utf-8")
+        render = text[text.index("render_status() {"):text.index("handle_refresh_failure() {")]
+        self.assertNotIn("--args", render)
+
     def test_requests_identify_the_plugin_and_its_version(self) -> None:
         """Every request says hydra-update-examiner/<plugin.toml version> and the source link, nothing else."""
         version = re.search(

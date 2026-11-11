@@ -134,10 +134,23 @@ EOF
 # gate_status.<key>, and builds the tooltip from `facts`. `text` is a compact
 # protocol label: a readiness percentage, `Launched` (translated by the
 # service) or `ERR`.
+# The error placeholders reach jq as `--arg p_NAME VALUE` options, never as
+# positional arguments: jq parses options that follow --args, so a value such
+# as --bogus would be taken for one of jq's own options. error_param_args
+# holds them (see build_error_param_args); error_params reads them back.
 # shellcheck disable=SC2016 # $ARGS is a jq variable.
 readonly JQ_ERROR_PARAMS='def error_params:
-  [range(0; $ARGS.positional | length; 2) as $i
-    | {($ARGS.positional[$i]): ($ARGS.positional[$i + 1] // "")}] | add // {};'
+  $ARGS.named | with_entries(select(.key | startswith("p_")) | .key |= ltrimstr("p_"));'
+error_param_args=()
+
+# Turn NAME VALUE pairs into error_param_args. A NAME without a VALUE gets "".
+build_error_param_args() {
+  error_param_args=()
+  while (( $# > 0 )); do
+    error_param_args+=(--arg "p_$1" "${2-}")
+    shift $(( $# > 1 ? 2 : 1 ))
+  done
+}
 
 emit_without_jq() {
   printf '%s\n' '{"state":"error","presentationState":"error","pollState":"error","text":"ERR","icon":"server-off","iconColor":"error","textColor":"error","url":"","channel":"","stale":false,"staleAgeSeconds":0,"observedAt":0,"error":"missing_command","errorParams":{"command":"jq"}}'
@@ -147,27 +160,19 @@ emit_without_jq() {
 # Print an error result and exit. $1 is a stable error key; the remaining
 # arguments are NAME VALUE pairs for its placeholders.
 fail_json() {
-  # The placeholders go in as --arg values, never as positional arguments: jq
-  # parses options that follow --args, so a value such as --bogus would be
-  # taken for one of jq's own options.
-  local -a param_args=()
-  local index
-  for ((index = 2; index <= $#; index += 2)); do
-    param_args+=(--arg "p_${!index}" "${@:index+1:1}")
-  done
+  build_error_param_args "${@:2}"
   jq -cn \
     --arg error "$1" \
     --arg icon "$stalled_icon" \
     --arg color "$stalled_color" \
     --arg channel "$channel" \
-    "${param_args[@]}" \
-    '
-    ($ARGS.named | with_entries(select(.key | startswith("p_")) | .key |= ltrimstr("p_"))) as $error_params
-    | {
+    "${error_param_args[@]}" \
+    "$JQ_ERROR_PARAMS"'
+    {
       state: "error", presentationState: "error", pollState: "error",
       text: "ERR", icon: $icon, iconColor: $color, textColor: $color,
       url: "", channel: $channel, stale: false, staleAgeSeconds: 0,
-      observedAt: 0, error: $error, errorParams: $error_params
+      observedAt: 0, error: $error, errorParams: error_params
     }'
   exit 0
 }
@@ -1313,8 +1318,8 @@ render_status() {
   local channel_rev candidate_rev channel_short_rev="" eval_short_rev=""
   local readiness readiness_percent="" detail launched=false readiness_number color icon
   local raw_state presentation_state observed_at stale=false stale_age=0 error_key=""
-  local -a error_params=()
 
+  error_param_args=()
   channel="$(entry_string '.discovery.resolvedChannel')"
   project="$(entry_string '.discovery.project')"
   jobset="$(entry_string '.discovery.jobset')"
@@ -1431,7 +1436,7 @@ render_status() {
     stale_age=$((now > observed_at ? now - observed_at : 0))
     raw_state="stale"
     error_key="$refresh_error"
-    error_params=("${refresh_error_params[@]}")
+    build_error_param_args "${refresh_error_params[@]}"
   fi
 
   jq -cn \
@@ -1464,6 +1469,7 @@ render_status() {
     --arg failed "$failed" \
     --arg evalRevision "$eval_short_rev" \
     --arg channelRevision "$channel_short_rev" \
+    "${error_param_args[@]}" \
     "$JQ_ERROR_PARAMS"'
     def number: if . == "" then null else tonumber end;
     {
@@ -1482,7 +1488,7 @@ render_status() {
         total: ($total | number), failed: ($failed | number),
         evalRevision: $evalRevision, channelRevision: $channelRevision
       } | with_entries(select(.value != null and .value != "")))
-    }' --args "${error_params[@]}"
+    }'
 }
 
 # Serve the snapshot from before this run as stale, or fail without one. The
