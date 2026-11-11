@@ -18,6 +18,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import tempfile
 import textwrap
 import time
@@ -2058,6 +2059,55 @@ time.sleep(120)
 '''
 
 
+def in_pid_namespace(*command: str) -> list[str]:
+    """Run COMMAND as init of a private user and PID namespace.
+
+    --kill-child ties the namespace to the unshare process: when that process
+    dies, however it dies, the kernel kills the namespace's init and with it
+    everything inside. Without it, killing unshare alone leaves the forked
+    init (and whatever it started) running on its own.
+    """
+    return ["unshare", "-Urpf", "--kill-child", "--mount-proc", *command]
+
+
+def pid_namespace_problem() -> str | None:
+    """Why a private PID namespace cannot be made here, or None if it can."""
+    if shutil.which("unshare") is None:
+        return "the unshare command is not installed"
+    probe = subprocess.run(
+        in_pid_namespace("true"),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+    if probe.returncode == 0:
+        return None
+    detail = probe.stderr.strip() or f"exit status {probe.returncode}"
+    return f"unprivileged user and PID namespaces are not available ({detail})"
+
+
+def skip_without_pid_namespaces(test: unittest.TestCase) -> None:
+    """Skip LOUDLY: a skipped test is a guard nobody is exercising.
+
+    Such hosts (for example a CI runner whose AppArmor policy restricts
+    unprivileged user namespaces) must still pass, so this skips rather than
+    fails, but it says so on stderr, and as a GitHub Actions warning when run
+    there, instead of leaving only an "s" in the progress line.
+    """
+    problem = pid_namespace_problem()
+    if problem is None:
+        return
+    message = (
+        f"{test.id()} SKIPPED, NOT EXERCISED: {problem}. "
+        "The PID-reuse guard of the helper was not tested in this run."
+    )
+    print(f"\nWARNING: {message}", file=sys.stderr, flush=True)
+    if os.environ.get("GITHUB_ACTIONS"):
+        print(f"::warning title=Test skipped::{message}", flush=True)
+    test.skipTest(message)
+
+
 class ProductionShapeTests(LuauHarness):
     """The command service.luau really builds, run under a stand-in service."""
 
@@ -2141,16 +2191,7 @@ class ProductionShapeTests(LuauHarness):
         Runs in a private PID namespace so the PID can be handed to a new
         process deterministically, without touching any real process.
         """
-        if shutil.which("unshare") is None:
-            self.skipTest("unshare is not available")
-        probe = subprocess.run(
-            ["unshare", "-Urpf", "--mount-proc", "sh", "-c", "echo $$ >/dev/null"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
-        if probe.returncode != 0:
-            self.skipTest("unprivileged PID namespaces are not available")
+        skip_without_pid_namespaces(self)
         script = r"""
         sleep 100 & victim=$!
         "$1" --channel nixos-unstable --parent-pid "$victim" >/dev/null 2>"$2" &
@@ -2176,10 +2217,7 @@ class ProductionShapeTests(LuauHarness):
         runner = None
         try:
             runner = subprocess.Popen(
-                [
-                    "unshare", "-Urpf", "--mount-proc", "sh", "-c", script,
-                    "sh", str(HELPER), str(errors),
-                ],
+                in_pid_namespace("sh", "-c", script, "sh", str(HELPER), str(errors)),
                 cwd=REPOSITORY,
                 env=fixture.environment(HYDRA_FAKE_DELAY="2"),
                 start_new_session=True,
@@ -2193,9 +2231,40 @@ class ProductionShapeTests(LuauHarness):
         finally:
             if runner is not None:
                 if runner.poll() is None:
-                    runner.kill()  # the namespace's init: the kernel ends the rest
+                    # unshare itself. --kill-child makes its death take the
+                    # namespace's init, and so everything inside, with it.
+                    runner.kill()
                     runner.wait(timeout=5)
             fixture.close()
+
+
+    def test_killing_the_namespace_runner_takes_the_namespace_down(self) -> None:
+        """The cleanup of the PID-reuse test leaves nothing running."""
+        skip_without_pid_namespaces(self)
+        runner = subprocess.Popen(
+            in_pid_namespace("sh", "-c", "sleep 60 & wait"),
+            start_new_session=True,
+        )
+        init = None
+        try:
+            children = Path(f"/proc/{runner.pid}/task/{runner.pid}/children")
+            deadline = time.monotonic() + 10
+            while init is None and time.monotonic() < deadline:
+                found = children.read_text().split() if children.exists() else []
+                init = int(found[0]) if found else None
+                time.sleep(0.02)
+            self.assertIsNotNone(init, "unshare did not start the namespace's init")
+            runner.kill()  # our own Popen
+            runner.wait(timeout=5)
+            deadline = time.monotonic() + 5
+            while Path(f"/proc/{init}").exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertFalse(
+                Path(f"/proc/{init}").exists(), "the namespace's init outlived its runner"
+            )
+        finally:
+            runner.kill()
+            runner.wait(timeout=5)
 
 
 def luau_literal(value: object) -> str:
