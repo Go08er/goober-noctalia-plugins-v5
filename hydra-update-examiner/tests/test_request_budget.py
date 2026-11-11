@@ -1486,6 +1486,24 @@ class RequestBudgetTests(unittest.TestCase):
             parent.stdout.close()
             kill_session(parent.pid)
 
+    def test_an_invalid_argument_yields_the_error_json(self) -> None:
+        """Option-like names and values reach the error JSON, not jq's own parser."""
+        for args in (
+            ("--parent-pid", "abc"),
+            ("--parent-pid", "--deadline-seconds"),
+            ("--parent-pid",),
+            ("--deadline-seconds",),
+            ("--bogus",),
+        ):
+            with self.subTest(args=args):
+                payload, completed = self.fixture.run(extra_args=args)
+                self.assertEqual(completed.returncode, 0)
+                self.assertEqual(payload["state"], "error")
+                self.assertEqual(payload["error"], "invalid_argument")
+                self.assertEqual(payload["errorParams"], {"option": args[0]})
+                self.assertEqual(completed.stderr, "")
+                self.assertEqual(self.fixture.requests(), [])
+
     def test_requests_identify_the_plugin_and_its_version(self) -> None:
         """Every request says hydra-update-examiner/<plugin.toml version> and the source link, nothing else."""
         version = re.search(

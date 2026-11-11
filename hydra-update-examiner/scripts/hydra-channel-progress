@@ -147,18 +147,28 @@ emit_without_jq() {
 # Print an error result and exit. $1 is a stable error key; the remaining
 # arguments are NAME VALUE pairs for its placeholders.
 fail_json() {
+  # The placeholders go in as --arg values, never as positional arguments: jq
+  # parses options that follow --args, so a value such as --bogus would be
+  # taken for one of jq's own options.
+  local -a param_args=()
+  local index
+  for ((index = 2; index <= $#; index += 2)); do
+    param_args+=(--arg "p_${!index}" "${@:index+1:1}")
+  done
   jq -cn \
     --arg error "$1" \
     --arg icon "$stalled_icon" \
     --arg color "$stalled_color" \
     --arg channel "$channel" \
-    "$JQ_ERROR_PARAMS"'
-    {
+    "${param_args[@]}" \
+    '
+    ($ARGS.named | with_entries(select(.key | startswith("p_")) | .key |= ltrimstr("p_"))) as $error_params
+    | {
       state: "error", presentationState: "error", pollState: "error",
       text: "ERR", icon: $icon, iconColor: $color, textColor: $color,
       url: "", channel: $channel, stale: false, staleAgeSeconds: 0,
-      observedAt: 0, error: $error, errorParams: error_params
-    }' --args "${@:2}"
+      observedAt: 0, error: $error, errorParams: $error_params
+    }'
   exit 0
 }
 
