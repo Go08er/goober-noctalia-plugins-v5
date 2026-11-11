@@ -12,15 +12,18 @@ local STATUS_PROTOCOL = 2
 local MINIMUM_REFRESH_SECONDS = 30
 -- Noctalia cannot cancel runAsync work when the plugin unloads; it only kills
 -- the command's process group when the 60-second callback timeout expires.
--- The helper therefore stops itself after 50 seconds (and when this process
--- exits: it is told our PID, because its own parent is the timeout wrapper,
--- which outlives us), keeps every request in this process group, and GNU timeout signals
--- the whole group with TERM at 55 seconds and KILL 3 seconds later.
+-- The helper therefore stops itself after 50 seconds. It also stops when
+-- Noctalia itself exits or dies: it is told our PID, because its own parent
+-- is the timeout wrapper, which outlives us. Disabling, reloading or
+-- unloading the plugin leaves a running helper to its 50-second deadline.
+-- Every request stays in this process group, and GNU timeout signals the
+-- whole group with TERM at 55 seconds and KILL 3 seconds later.
 local HELPER_DEADLINE_SECONDS = 50
 -- Backoff for the automatic poll: each consecutive failed poll doubles the
 -- wait, up to one hour, and never below the configured interval (an interval
 -- already longer than an hour is left alone). A success returns to the
--- configured interval. Refresh and settings changes are not delayed.
+-- configured interval. Only automatic polls count: a failed Refresh or other
+-- forced poll changes nothing. Refresh and settings changes are not delayed.
 local MAX_BACKOFF_SECONDS = 3600
 local MAX_COUNTED_FAILURES = 16
 local REQUIRED_COMMANDS = {
@@ -224,7 +227,13 @@ end
 
 -- Record how a poll ended. Only a change in the failure count touches the
 -- host's timer.
-local function recordPollOutcome(succeeded)
+-- Only automatic polls count toward the backoff when they fail; a forced poll
+-- (Refresh, IPC) that fails changes nothing, but one that succeeds still
+-- returns to the configured interval.
+local function recordPollOutcome(succeeded, automatic)
+    if not succeeded and not automatic then
+        return
+    end
     local failures = if succeeded then 0 else math.min(consecutiveFailures + 1, MAX_COUNTED_FAILURES)
     if failures ~= consecutiveFailures then
         consecutiveFailures = failures
@@ -518,6 +527,7 @@ refresh = function(force, forceNetwork)
     lastStartedMonotonic = monotonicSeconds()
     lastStartedWall = nowSeconds()
     local generation = configGeneration
+    local automatic = not force and not forceNetwork
     publishLoading()
 
     -- The host accepts a third callback timeout (clamped to 60s). The helper's
@@ -534,21 +544,21 @@ refresh = function(force, forceNetwork)
         end
 
         if result.timedOut or result.exitCode == 124 then
-            recordPollOutcome(false)
+            recordPollOutcome(false, automatic)
             publishError(noctalia.tr("widget.command_timed_out"))
             runPendingRefresh()
             return
         end
 
         if result.stdoutTruncated or result.stderrTruncated then
-            recordPollOutcome(false)
+            recordPollOutcome(false, automatic)
             publishError(noctalia.tr("widget.output_truncated"))
             runPendingRefresh()
             return
         end
 
         if result.exitCode ~= 0 then
-            recordPollOutcome(false)
+            recordPollOutcome(false, automatic)
             local stderr = noctalia.string.trim(tostring(result.stderr or ""))
             if #stderr > 1000 then
                 stderr = stderr:sub(1, 1000) .. "..."
@@ -561,7 +571,7 @@ refresh = function(force, forceNetwork)
         local raw = noctalia.string.trim(tostring(result.stdout or ""))
         local data, decodeError = noctalia.json.decode(raw)
         if type(data) ~= "table" then
-            recordPollOutcome(false)
+            recordPollOutcome(false, automatic)
             local detail = noctalia.tr("widget.invalid_json")
             if decodeError ~= nil and tostring(decodeError) ~= "" then
                 detail = detail .. " " .. tostring(decodeError)
@@ -572,11 +582,16 @@ refresh = function(force, forceNetwork)
         end
 
         local status = normalizeResult(data)
-        -- A stale or error result means Hydra could not be reached.
+        -- A stale or error result means Hydra could not be reached, except
+        -- refresh_in_progress: another session holds the cache lock and is
+        -- fetching, which says nothing about Hydra.
         if SUCCESS_STATES[status.state] then
-            recordPollOutcome(true)
-        elseif status.state == "stale" or status.state == "error" then
-            recordPollOutcome(false)
+            recordPollOutcome(true, automatic)
+        elseif
+            (status.state == "stale" or status.state == "error")
+            and tostring(data.error or "") ~= "refresh_in_progress"
+        then
+            recordPollOutcome(false, automatic)
         end
         if status.state == "error" and lastGoodStatus ~= nil then
             publishError(status.tooltip)
@@ -608,7 +623,7 @@ refresh = function(force, forceNetwork)
     if not launched then
         inFlight = false
         activeForceNetwork = false
-        recordPollOutcome(false)
+        recordPollOutcome(false, automatic)
         publishError(noctalia.tr("widget.command_failed"))
     end
 end

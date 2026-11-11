@@ -1768,6 +1768,7 @@ SERVICE_HOST_PREFIX = r"""
     local monotonicNow = 5000
     local os = { clock = if HAS_MONOTONIC then function() return monotonicNow end else nil }
     local launches = {}
+    local runAsyncResult = true
     local decoded = {}
     local intervals = {}
     local stateValues = {}
@@ -1793,7 +1794,7 @@ SERVICE_HOST_PREFIX = r"""
         notifyError = function(_title, _message) end,
         runAsync = function(command, callback, _timeout)
             table.insert(launches, { command = command, callback = callback })
-            return true
+            return runAsyncResult
         end,
         json = { decode = function(raw) return decoded[raw], nil end },
         state = {
@@ -1825,6 +1826,23 @@ SERVICE_HOST_PREFIX = r"""
         channel = "nixos-unstable",
         error = "fetch_failed",
         observedAt = 1700000000,
+    }
+    -- The helper's answers while another session holds the cache lock.
+    decoded["busy_stale"] = {
+        state = "stale",
+        stale = true,
+        text = "73%",
+        tooltip = "fixture tooltip",
+        url = "https://hydra.nixos.org/jobset/nixos/unstable/evals",
+        channel = "nixos-unstable",
+        error = "refresh_in_progress",
+        observedAt = 1700000000,
+    }
+    decoded["busy_error"] = {
+        state = "error",
+        text = "ERR",
+        channel = "nixos-unstable",
+        error = "refresh_in_progress",
     }
     local function lastInterval() return intervals[#intervals] end
     local function complete(index, stdout)
@@ -2044,7 +2062,8 @@ class ServiceBackoffTests(LuauHarness):
             assert(lastInterval() == MINUTE, "a success keeps the configured interval")
 
             -- Failures of every kind: exit code, timeout, bad JSON, a helper
-            -- that answers with its stale cache, and a command that never started.
+            -- that answers with its stale cache. (A command that never started
+            -- has its own test.)
             local function failWith(kind)
                 monotonicNow += 60
                 update()
@@ -2125,14 +2144,101 @@ class ServiceBackoffTests(LuauHarness):
             onIpc("refresh")
             assert(#launches == before + 1, "Refresh was held back by the backoff")
             assert(string.find(launches[#launches].command, "--force-refresh", 1, true))
-            -- Its failure counts like any other.
+            -- Only automatic polls count: its failure changes nothing.
+            launches[#launches].callback({ exitCode = 22, stdout = "", stderr = "x", timedOut = false })
+            assert(lastInterval() == 8 * MINUTE, "a failed Refresh counted: " .. tostring(lastInterval()))
+
+            -- Nor does any other forced poll: the IPC force-refresh ...
+            monotonicNow += 31
+            onIpc("force-refresh")
+            launches[#launches].callback({ exitCode = 124, stdout = "", stderr = "", timedOut = true })
+            assert(lastInterval() == 8 * MINUTE, "a failed force-refresh counted")
+
+            -- ... and every automatic failure still does.
+            monotonicNow += 60
+            update()
             launches[#launches].callback({ exitCode = 22, stdout = "", stderr = "x", timedOut = false })
             assert(lastInterval() == 16 * MINUTE)
+
+            -- A successful forced poll resets it.
+            monotonicNow += 31
+            onIpc("refresh")
+            complete(#launches, "running")
+            assert(lastInterval() == MINUTE, "a successful Refresh did not reset: " .. tostring(lastInterval()))
 
             -- Changing a setting starts over.
             monotonicNow += 31
             onConfigChanged()
             assert(lastInterval() == MINUTE, "settings change kept the backoff")
+            """,
+            monotonic=True,
+        )
+
+
+    def test_a_busy_cache_lock_is_neither_a_failure_nor_a_success(self) -> None:
+        self.run_service(
+            r"""
+            local MINUTE = 60000
+            complete(1, "running")
+            config.refresh_interval_minutes = 1
+            onConfigChanged()
+            complete(2, "running")
+            for _ = 1, 2 do
+                monotonicNow += 60
+                update()
+                launches[#launches].callback({ exitCode = 22, stdout = "", stderr = "x", timedOut = false })
+            end
+            assert(lastInterval() == 4 * MINUTE)
+            local sent = #intervals
+
+            -- Another session is fetching: warm cache (stale) and cold (error).
+            for _, answer in ipairs({ "busy_stale", "busy_error", "busy_stale" }) do
+                monotonicNow += 60
+                update()
+                complete(#launches, answer)
+            end
+            assert(lastInterval() == 4 * MINUTE, "busy answer changed the wait: " .. tostring(lastInterval()))
+            assert(#intervals == sent, "busy answer re-armed the timer")
+
+            -- It counts for nothing the other way either: no reset.
+            monotonicNow += 60
+            update()
+            launches[#launches].callback({ exitCode = 22, stdout = "", stderr = "x", timedOut = false })
+            assert(lastInterval() == 8 * MINUTE)
+
+            -- A real stale answer (Hydra unreachable) still counts.
+            monotonicNow += 60
+            update()
+            complete(#launches, "stale")
+            assert(lastInterval() == 16 * MINUTE)
+            """,
+            monotonic=True,
+        )
+
+    def test_a_command_that_never_started_counts_as_a_failure(self) -> None:
+        self.run_service(
+            r"""
+            local MINUTE = 60000
+            complete(1, "running")
+            config.refresh_interval_minutes = 1
+            onConfigChanged()
+            complete(2, "running")
+            runAsyncResult = false
+            local before = #launches
+            monotonicNow += 60
+            update()
+            assert(#launches == before + 1, "automatic poll was not attempted")
+            assert(lastInterval() == 2 * MINUTE, "refused start did not count: " .. tostring(lastInterval()))
+            -- It is not stuck "in flight": the next poll tries again.
+            monotonicNow += 120
+            update()
+            assert(#launches == before + 2, "a refused start left the service in flight")
+            assert(lastInterval() == 4 * MINUTE)
+            -- A forced poll refused to start does not count.
+            monotonicNow += 31
+            onIpc("refresh")
+            assert(#launches == before + 3)
+            assert(lastInterval() == 4 * MINUTE)
             """,
             monotonic=True,
         )
