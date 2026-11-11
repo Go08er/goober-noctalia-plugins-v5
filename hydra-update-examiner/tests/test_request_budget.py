@@ -1487,7 +1487,7 @@ class RequestBudgetTests(unittest.TestCase):
             kill_session(parent.pid)
 
     def test_requests_identify_the_plugin_and_its_version(self) -> None:
-        """Every request says hydra-update-examiner/<plugin.toml version>, nothing else."""
+        """Every request says hydra-update-examiner/<plugin.toml version> and the source link, nothing else."""
         version = re.search(
             r'^version = "([^"]+)"$', (PLUGIN / "plugin.toml").read_text(), re.MULTILINE
         )
@@ -1497,7 +1497,11 @@ class RequestBudgetTests(unittest.TestCase):
         self.assertGreaterEqual(len(requests), 3)
         self.assertEqual(
             self.fixture.user_agents(),
-            [f"User-Agent: hydra-update-examiner/{version.group(1)}"] * len(requests),
+            [
+                f"User-Agent: hydra-update-examiner/{version.group(1)}"
+                " (+https://github.com/Go08er/goober-noctalia-plugins-v5)"
+            ]
+            * len(requests),
         )
 
     def test_malformed_eval_counts_use_the_stale_fallback(self) -> None:
