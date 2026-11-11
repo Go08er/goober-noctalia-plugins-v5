@@ -153,6 +153,25 @@ noctalia msg plugins source remove goober-v5
 Removing a source through Noctalia also removes its managed checkout. It does
 not delete an independently cloned development checkout.
 
+### After an in-place update
+
+An update that Noctalia applies while it runs (the refresh control, `plugins
+update`, or `plugins.auto_update = "all"`) replaces the plugin's directory, but
+Noctalia keeps each already running background service on its old code. The
+manifest, translations, helper scripts, widget and panel are new at once; the
+service stays old until **Noctalia is restarted, or the plugin is disabled and
+enabled again**. Do that after every update.
+
+Until then, for Hydra Update Examiner 0.4.3 the old service does not pass the
+parent-process watch to the helper, has no failure backoff and drops a Refresh
+pressed during a poll; for the Wall-in-One companion 0.3.1 the plain **Open
+Wall-in-One** link still opens the app's Store instead of its Library.
+
+Going back to an older release in place without that restart is worse: a
+running 0.4.3 Hydra service passes `--parent-pid` to a restored 0.4.2 helper,
+which prints nothing, so every check fails with "invalid JSON" until the
+restart.
+
 ## Local development
 
 Contributors can clone the repository and point a Noctalia v5 path source at

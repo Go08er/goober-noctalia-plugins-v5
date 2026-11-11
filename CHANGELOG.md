@@ -37,6 +37,14 @@ All notable staging changes will be recorded here.
   applies (a click inside it is refused), and a click while the running poll
   is itself a Refresh is covered by it.
 - Drop `tr` from the dependencies: nothing used it.
+- After updating in place, restart Noctalia (or disable and enable the plugin).
+  Noctalia replaces the plugin's files but keeps the running service on its
+  old code, so until then the parent-process watch, the failure backoff and the
+  queued Refresh above are not active (the helper, translations, widget and
+  panel are new at once). Going back to 0.4.2 in place without a restart makes
+  every check fail with "invalid JSON": the still-running 0.4.3 service passes
+  `--parent-pid`, which the 0.4.2 helper cannot handle. Noctalia 5.4.1 offers
+  a service no way to reload itself, so this is documented, not worked around.
 - Correct the 0.4.2 notes below, which were wrong in two places. A timeout or
   plugin unload never cancelled a running request or released the cache lock:
   Noctalia cannot cancel a running command, so a helper ends only at its own
@@ -49,7 +57,10 @@ All notable staging changes will be recorded here.
 
 - The panel's **Library** link, **Review** on the skipped-wallpapers banner
   and plain **Open Wall-in-One** opened the app's Store. They now open its
-  Library (the `media` page, which every supported app accepts).
+  Library (the `media` page, which every supported app accepts). After an
+  in-place update, restart Noctalia (or disable and enable the plugin): until
+  then the running service is the old one and plain **Open Wall-in-One** still
+  opens the Store.
 
 ## 2026-10-19 — Wall-in-One companion 0.3.0
 

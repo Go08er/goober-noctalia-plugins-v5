@@ -99,6 +99,15 @@ Refresh the Git source with the Settings source refresh control or:
 noctalia msg plugins update goober-v5
 ```
 
+After an update, restart Noctalia (or disable and enable the plugin) so the new
+service code runs. Noctalia replaces the plugin's files in place but keeps the
+running service on its old code; the helper, translations, widget and panel are
+new at once. Until the restart, 0.4.3's parent-process watch, failure backoff
+and queued Refresh are not active. Going back to 0.4.2 in place without a
+restart is worse: the still-running 0.4.3 service passes an option the 0.4.2
+helper cannot handle, so every check fails with "invalid JSON" until you
+restart.
+
 To stop using HUE, disable just this plugin:
 
 ```bash

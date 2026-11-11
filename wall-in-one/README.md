@@ -176,6 +176,12 @@ panel uses them when they appear. Install the app first, complete its normal
 restart, then enable the companion; see the app's
 [update guide](https://github.com/Go08er/wall-in-one/blob/main/docs/updating.md).
 
+After updating the companion, restart Noctalia (or disable and enable the
+plugin) so the new service code runs. Noctalia replaces the plugin's files in
+place but keeps the running service on its old code until then, so with 0.3.1
+the plain **Open Wall-in-One** link still opens the app's Store until the
+restart.
+
 Application v0.1.3 remains compatible: the companion recognizes its older status
 timeout message. Updating both is recommended for the explicit temporary-status
 exit code and the tested pairing.
