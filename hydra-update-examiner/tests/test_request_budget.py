@@ -1953,12 +1953,7 @@ class ProductionShapeTests(LuauHarness):
         self.assertEqual(len(lines), 1, output)
         return lines[0][len("COMMAND:"):]
 
-    def test_helper_stops_when_the_service_exits(self) -> None:
-        """service -> sh -> timeout -> helper: killing the service stops the helper.
-
-        The helper's own parent is the GNU timeout wrapper, which outlives the
-        service, so the helper has to watch the service itself.
-        """
+    def stop_after_killing_the_service(self, *, reap: bool) -> None:
         command = self.production_command()
         self.assertIn("timeout -k 3s 55s bash", command)
         fixture = FixtureRun()
@@ -1975,16 +1970,105 @@ class ProductionShapeTests(LuauHarness):
                 time.sleep(0.02)
             self.assertEqual(len(fixture.requests()), 1)
             service.kill()  # the stand-in's exact PID
-            service.wait(timeout=5)
+            if reap:
+                service.wait(timeout=5)
+            else:
+                # Not reaped: the killed service lingers as a zombie, still
+                # present in /proc, until this test waits for it below.
+                deadline = time.monotonic() + 5
+                state = ""
+                while state != "Z" and time.monotonic() < deadline:
+                    state = Path(f"/proc/{service.pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+                    time.sleep(0.02)
+                self.assertEqual(state, "Z", "the stand-in should be a zombie")
             # The request in flight may finish (3 s); nothing may follow it.
             left = wait_for_empty_session(service.pid, 9)
             self.assertEqual(left, [], "helper outlived its service")
+            if not reap:
+                self.assertTrue(
+                    Path(f"/proc/{service.pid}").exists(), "the zombie was reaped early"
+                )
             self.assertLessEqual(len(fixture.requests()), 2, fixture.requests())
             self.assertTrue(lock_is_free(fixture.lock_file))
             self.assertFalse(fixture.cache_file.exists())
         finally:
             if service is not None:
                 kill_session(service.pid)
+                service.wait(timeout=5)
+            fixture.close()
+
+    def test_helper_stops_when_the_service_exits(self) -> None:
+        """service -> sh -> timeout -> helper: killing the service stops the helper.
+
+        The helper's own parent is the GNU timeout wrapper, which outlives the
+        service, so the helper has to watch the service itself.
+        """
+        self.stop_after_killing_the_service(reap=True)
+
+    def test_helper_stops_when_the_service_is_a_zombie(self) -> None:
+        """A dead service nobody has waited for yet still has a /proc entry."""
+        self.stop_after_killing_the_service(reap=False)
+
+    def test_helper_stops_when_the_service_pid_is_reused(self) -> None:
+        """The watched PID now belongs to another process: not our service.
+
+        Runs in a private PID namespace so the PID can be handed to a new
+        process deterministically, without touching any real process.
+        """
+        if shutil.which("unshare") is None:
+            self.skipTest("unshare is not available")
+        probe = subprocess.run(
+            ["unshare", "-Urpf", "--mount-proc", "sh", "-c", "echo $$ >/dev/null"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        if probe.returncode != 0:
+            self.skipTest("unprivileged PID namespaces are not available")
+        script = r"""
+        sleep 100 & victim=$!
+        "$1" --channel nixos-unstable --parent-pid "$victim" >/dev/null 2>"$2" &
+        helper=$!
+        for _ in $(seq 300); do
+          [ -s "$HYDRA_FAKE_REQUEST_LOG" ] && break
+          sleep 0.05
+        done
+        [ -s "$HYDRA_FAKE_REQUEST_LOG" ] || exit 90
+        kill "$victim"
+        wait "$victim" 2>/dev/null
+        echo $((victim - 1)) >/proc/sys/kernel/ns_last_pid || exit 91
+        sleep 100 & reused=$!
+        [ "$reused" = "$victim" ] || exit 92
+        # A live process now has the watched PID, with a later start time.
+        wait "$helper"
+        status=$?
+        kill "$reused"
+        exit "$status"
+        """
+        fixture = FixtureRun()
+        errors = fixture.root / "helper.err"
+        runner = None
+        try:
+            runner = subprocess.Popen(
+                [
+                    "unshare", "-Urpf", "--mount-proc", "sh", "-c", script,
+                    "sh", str(HELPER), str(errors),
+                ],
+                cwd=REPOSITORY,
+                env=fixture.environment(HYDRA_FAKE_DELAY="2"),
+                start_new_session=True,
+            )
+            status = runner.wait(timeout=40)
+            self.assertNotIn(status, (90, 91, 92), f"namespace setup failed ({status})")
+            self.assertEqual(status, 1, errors.read_text())
+            self.assertIn("parent process exited", errors.read_text())
+            self.assertLessEqual(len(fixture.requests()), 2, fixture.requests())
+            self.assertTrue(lock_is_free(fixture.lock_file))
+        finally:
+            if runner is not None:
+                if runner.poll() is None:
+                    runner.kill()  # the namespace's init: the kernel ends the rest
+                    runner.wait(timeout=5)
             fixture.close()
 
 
