@@ -1576,6 +1576,60 @@ class RequestBudgetTests(unittest.TestCase):
         self.fixture.run(extra_args=("--force-refresh",))
         self.assertEqual(len(self.fixture.user_agents()), len(self.fixture.requests()))
 
+    def user_agent_through(self, helper: Path) -> set[str]:
+        self.fixture.clear_requests()
+        self.fixture.run(helper=helper, extra_args=("--force-refresh",))
+        agents = set(self.fixture.user_agents())
+        self.assertTrue(self.fixture.requests())
+        return agents
+
+    def test_a_symlinked_helper_reads_its_own_plugins_manifest(self) -> None:
+        """The version comes from the real script's plugin, not from the link's neighbor."""
+        version = re.search(
+            r'^version = "([^"]+)"$', (PLUGIN / "plugin.toml").read_text(), re.MULTILINE
+        )
+        assert version is not None
+        want = {
+            f"User-Agent: hydra-update-examiner/{version.group(1)}"
+            " (+https://github.com/Go08er/goober-noctalia-plugins-v5)"
+        }
+        other = self.fixture.root / "other"
+        (other / "scripts").mkdir(parents=True)
+        (other / "plugin.toml").write_text('version = "9.9.9"\n', encoding="utf-8")
+        absolute = other / "scripts" / "absolute-link"
+        absolute.symlink_to(HELPER)
+        relative = other / "scripts" / "relative-link"
+        relative.symlink_to(os.path.relpath(HELPER, relative.parent))
+        chain = other / "scripts" / "chain-link"
+        chain.symlink_to("absolute-link")
+        for link in (absolute, relative, chain):
+            with self.subTest(link=link.name):
+                self.assertEqual(self.user_agent_through(link), want)
+
+    def test_a_helper_without_its_manifest_sends_no_version(self) -> None:
+        """No readable plugin.toml next to scripts/: the name and source only."""
+        lone = self.fixture.root / "lone" / "scripts"
+        lone.mkdir(parents=True)
+        copy = lone / "hydra-channel-progress"
+        shutil.copy(HELPER, copy)
+        self.assertEqual(
+            self.user_agent_through(copy),
+            {"User-Agent: hydra-update-examiner"
+             " (+https://github.com/Go08er/goober-noctalia-plugins-v5)"},
+        )
+        # A link to that copy follows it, and so reads the copy's manifest.
+        (lone.parent / "plugin.toml").write_text('version = "9.9.9"\n', encoding="utf-8")
+        elsewhere = self.fixture.root / "elsewhere" / "scripts"
+        elsewhere.mkdir(parents=True)
+        (elsewhere.parent / "plugin.toml").write_text('version = "8.8.8"\n', encoding="utf-8")
+        link = elsewhere / "hydra-channel-progress"
+        link.symlink_to(copy)
+        self.assertEqual(
+            self.user_agent_through(link),
+            {"User-Agent: hydra-update-examiner/9.9.9"
+             " (+https://github.com/Go08er/goober-noctalia-plugins-v5)"},
+        )
+
     def test_malformed_eval_counts_use_the_stale_fallback(self) -> None:
         """H-5: HTML counts are bounded decimals, validated before arithmetic."""
         self.fixture.run()

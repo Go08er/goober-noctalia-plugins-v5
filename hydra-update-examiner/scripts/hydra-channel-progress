@@ -19,14 +19,33 @@ readonly USER_AGENT_SOURCE="+https://github.com/Go08er/goober-noctalia-plugins-v
 user_agent="hydra-update-examiner (${USER_AGENT_SOURCE})"
 {
   manifest_line=""
-  manifest_dir="."
-  [[ "${BASH_SOURCE[0]}" != */* ]] || manifest_dir="${BASH_SOURCE[0]%/*}"
-  while IFS= read -r manifest_line || [[ -n "$manifest_line" ]]; do
-    if [[ "$manifest_line" =~ ^version\ =\ \"([0-9]+\.[0-9]+\.[0-9]+)\"$ ]]; then
-      user_agent="hydra-update-examiner/${BASH_REMATCH[1]} (${USER_AGENT_SOURCE})"
-      break
+  # Follow symbolic links so a link to this script still reads this plugin's
+  # manifest, not one next to the link. readlink is not a listed dependency
+  # and perl is, so perl reads each link. A link that cannot be followed (or a
+  # chain longer than 40) leaves the version out.
+  manifest_script="${BASH_SOURCE[0]}"
+  manifest_links=0
+  while [[ -n "$manifest_script" && -L "$manifest_script" ]]; do
+    if (( manifest_links++ >= 40 )) \
+      || ! manifest_target="$(perl -e 'print readlink($ARGV[0]) // exit 1' -- "$manifest_script")" \
+      || [[ -z "$manifest_target" ]]; then
+      manifest_script=""
+    elif [[ "$manifest_target" == /* || "$manifest_script" != */* ]]; then
+      manifest_script="$manifest_target"
+    else
+      manifest_script="${manifest_script%/*}/${manifest_target}"
     fi
-  done < "${manifest_dir}/../plugin.toml"
+  done
+  manifest_dir="."
+  [[ "$manifest_script" != */* ]] || manifest_dir="${manifest_script%/*}"
+  if [[ -n "$manifest_script" ]]; then
+    while IFS= read -r manifest_line || [[ -n "$manifest_line" ]]; do
+      if [[ "$manifest_line" =~ ^version\ =\ \"([0-9]+\.[0-9]+\.[0-9]+)\"$ ]]; then
+        user_agent="hydra-update-examiner/${BASH_REMATCH[1]} (${USER_AGENT_SOURCE})"
+        break
+      fi
+    done < "${manifest_dir}/../plugin.toml"
+  fi
 } 2>/dev/null
 readonly user_agent
 # These lifetimes reflect the endpoints' actual volatility: channel revisions
