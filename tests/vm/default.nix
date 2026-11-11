@@ -406,7 +406,7 @@ pkgs.testers.runNixOSTest (
       )
 
       plugin_list = noctalia_msg("plugins list")
-      assert "${pluginId} [${sourceName}] 0.4.2 enabled" in plugin_list
+      assert "${pluginId} [${sourceName}] 0.4.3 enabled" in plugin_list
       assert "incompatible" not in plugin_list
 
       assert noctalia_msg(
