@@ -471,6 +471,13 @@ refresh = function(force, forceNetwork)
             if forceNetwork and activeForceNetwork then
                 return
             end
+            -- A Refresh click keeps the click cooldown, measured from the
+            -- running poll's start like any other click: inside it the click
+            -- is refused, not queued. (force-refresh and a settings change
+            -- are force = true and bypass it, as they do when idle.)
+            if not force and cooldownActive() then
+                return
+            end
             pendingRefresh = true
             if forceNetwork then
                 pendingForceNetwork = true

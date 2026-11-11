@@ -2617,8 +2617,10 @@ class ServiceQueueTests(ServiceHarness):
     def test_refresh_during_a_poll_runs_once_when_it_ends(self) -> None:
         self.run_service(
             r"""
-            -- The startup poll is still running when Refresh is pressed.
+            -- The startup poll is still running when Refresh is pressed, 31 s
+            -- in (a click inside the first 30 s is refused by the cooldown).
             assert(#launches == 1 and inFlight)
+            monotonicNow += 31
             onIpc("refresh")
             assert(#launches == 1, "a second poll started while one was running")
             complete(1, "running")
@@ -2636,6 +2638,7 @@ class ServiceQueueTests(ServiceHarness):
             monotonicNow += 60
             update()
             assert(#launches == 3 and not string.find(launches[3].command, "--force-refresh", 1, true))
+            monotonicNow += 31
             onIpc("refresh")
             onIpc("refresh")
             onIpc("force-refresh")
@@ -2646,6 +2649,39 @@ class ServiceQueueTests(ServiceHarness):
             assert(string.find(launches[4].command, "--force-refresh", 1, true))
             complete(4, "running")
             assert(#launches == 4)
+            """,
+            monotonic=True,
+        )
+
+    def test_a_refresh_inside_the_click_cooldown_is_not_queued(self) -> None:
+        """The cooldown runs from the start of the running poll, queued or not."""
+        self.run_service(
+            r"""
+            complete(1, "running")
+            monotonicNow += 60
+            update()                              -- a scheduled poll starts at t
+            assert(#launches == 2)
+            monotonicNow += 1
+            onIpc("refresh")                      -- 1 s in: refused, as when idle
+            complete(2, "running")
+            assert(#launches == 2, "a click inside the cooldown ran a forced poll")
+
+            -- force-refresh bypasses the cooldown, as it does when idle.
+            monotonicNow += 60
+            update()
+            monotonicNow += 1
+            onIpc("force-refresh")
+            complete(3, "running")
+            assert(#launches == 4 and string.find(launches[4].command, "--force-refresh", 1, true))
+            complete(4, "running")
+
+            -- 31 s into a running poll the cooldown is over: queued.
+            monotonicNow += 60
+            update()
+            monotonicNow += 31
+            onIpc("refresh")
+            complete(5, "running")
+            assert(#launches == 6, "a click after the cooldown was dropped")
             """,
             monotonic=True,
         )
@@ -2672,6 +2708,7 @@ class ServiceQueueTests(ServiceHarness):
             monotonicNow += 60
             update()
             assert(#launches == 2)
+            monotonicNow += 31
             onIpc("refresh")
             config.close_threshold = 80
             onConfigChanged()
@@ -2692,6 +2729,7 @@ class ServiceQueueTests(ServiceHarness):
             complete(2, "running")
             monotonicNow += 60
             update()
+            monotonicNow += 31
             onIpc("refresh")
             local sent = #intervals
             launches[3].{self.FAIL}   -- the scheduled poll: counts
