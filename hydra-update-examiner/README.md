@@ -126,7 +126,9 @@ the source root containing `catalog.toml`.
 
 ## Controls and IPC
 
-- Left click: refresh, subject to a 30-second cooldown.
+- Left click: refresh, subject to a 30-second cooldown. A Refresh pressed while
+  a poll is already running is not dropped: it runs once, bypassing the
+  caches, when that poll ends.
 - Right click: open the native actions panel, with Refresh, Open Hydra, Polling
   settings, and Documentation commands.
 - Middle click: use Noctalia's built-in binding to open this placement's widget
@@ -300,8 +302,16 @@ list for candidate identity; Hydra's JSON eval list embeds millions of build
 IDs and is not suitable for a 55-second widget backend. The eval page supplies
 the grouped counts and revision in one response. Public services receive normal
 connection metadata such as IP address and user agent. Every request's
-User-Agent names the plugin, its version and the repository URL:
+User-Agent names the plugin and the repository URL:
 `hydra-update-examiner/<version> (+https://github.com/Go08er/goober-noctalia-plugins-v5)`.
+The version is read from the `plugin.toml` beside `scripts/` (the helper
+follows a symbolic link to itself to find it). If that file cannot be read, or
+its version line is not exactly `version = "x.y.z"`, the version is left out
+rather than guessed: `hydra-update-examiner (+https://github.com/...)`. There is
+no setting to turn the header off. It is fixed text plus that version and
+carries no user data, but it goes to every host the helper contacts, redirect
+targets included, so those operators can see the plugin, its version and the
+author's repository.
 
 There is a single in-process polling service and a click cooldown, measured on
 a monotonic clock so that setting the clock back cannot extend it. A bounded,

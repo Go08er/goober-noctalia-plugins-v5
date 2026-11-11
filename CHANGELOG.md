@@ -16,7 +16,9 @@ All notable staging changes will be recorded here.
   example `hydra-update-examiner/0.4.3
   (+https://github.com/Go08er/goober-noctalia-plugins-v5)`, so the operators of
   Hydra and the channel servers can tell its requests apart and reach the
-  author.
+  author. The version comes from the plugin's `plugin.toml`; without a
+  readable one it is left out. There is no setting to turn the header off, and
+  it also goes to redirect targets.
 - Back off after failed automatic checks. Each failure in a row doubles the
   wait, up to one hour and never shorter than the configured interval; a
   success or a settings change returns to the interval. Only polls started
@@ -27,7 +29,16 @@ All notable staging changes will be recorded here.
   counts as neither. Refresh itself is never delayed. With the default
   60-minute interval nothing changes. The interval setting's description and
   the README say that checks wait longer while they keep failing.
+- A Refresh pressed while a poll is running is queued and runs when that poll
+  ends, instead of being dropped.
 - Drop `tr` from the dependencies: nothing used it.
+- Correct the 0.4.2 notes below, which were wrong in two places. A timeout or
+  plugin unload never cancelled a running request or released the cache lock:
+  Noctalia cannot cancel a running command, so a helper ends only at its own
+  50-second deadline (or the 55-second timeout), which is what bounds the
+  lock. And the helper did not stop "when the service that started it exits"
+  in 0.4.2; that is the first item of this entry. The 0.4.2 entry itself is
+  left as it was published.
 
 ### Wall-in-One companion 0.3.1
 
