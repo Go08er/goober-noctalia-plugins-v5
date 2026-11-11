@@ -127,8 +127,11 @@ the source root containing `catalog.toml`.
 ## Controls and IPC
 
 - Left click: refresh, subject to a 30-second cooldown. A Refresh pressed while
-  a poll is already running is not dropped: it runs once, bypassing the
-  caches, when that poll ends.
+  a poll is already running (and more than 30 seconds into it) is not dropped:
+  it runs once, bypassing the caches, when that poll ends. Two exceptions: a
+  click inside the cooldown is refused, as it would be when idle, and a click
+  while the running poll is itself a Refresh is covered by it and does not
+  start another.
 - Right click: open the native actions panel, with Refresh, Open Hydra, Polling
   settings, and Documentation commands.
 - Middle click: use Noctalia's built-in binding to open this placement's widget
@@ -170,7 +173,7 @@ service:
 | --- | --- | --- | --- |
 | `channel_preset` | `select` | `nixos-unstable` | Selects a supported NixOS or Nixpkgs channel, or exposes `custom_channel`. |
 | `custom_channel` | `string` | empty | Exact supported channel name used only when `channel_preset` is `custom`; this is not an arbitrary Hydra URL. |
-| `refresh_interval_minutes` | `int` | `60` | Poll interval in minutes, from 1 through 1440. While checks keep failing it waits longer, up to an hour (see [Network behavior and limitations](#network-behavior-and-limitations)); A settings change or a successful Refresh returns it to this interval. |
+| `refresh_interval_minutes` | `int` | `60` | Poll interval in minutes, from 1 through 1440. An interval under an hour doubles while checks keep failing, up to an hour (see [Network behavior and limitations](#network-behavior-and-limitations)); at 60 minutes or more the wait never grows. A settings change or a successful Refresh returns to this interval. |
 | `close_threshold` | `int` | `90` | Readiness percentage, from 1 through 100, at which the close state begins. |
 
 ### Widget appearance and glyph picker

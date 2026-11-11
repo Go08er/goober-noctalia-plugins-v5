@@ -30,9 +30,12 @@ All notable staging changes will be recorded here.
   and one that gets only "Another refresh is already in progress" counts as
   neither. Refresh itself is never delayed. With the default
   60-minute interval nothing changes. The interval setting's description and
-  the README say that checks wait longer while they keep failing.
-- A Refresh pressed while a poll is running is queued and runs when that poll
-  ends, instead of being dropped.
+  the README say that intervals under an hour double while checks keep
+  failing.
+- A Refresh pressed while a poll is running is queued and runs once when that
+  poll ends, instead of being dropped. The 30-second click cooldown still
+  applies (a click inside it is refused), and a click while the running poll
+  is itself a Refresh is covered by it.
 - Drop `tr` from the dependencies: nothing used it.
 - Correct the 0.4.2 notes below, which were wrong in two places. A timeout or
   plugin unload never cancelled a running request or released the cache lock:

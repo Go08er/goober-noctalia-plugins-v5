@@ -89,7 +89,7 @@
       "label": "Readiness text"
     },
     "refresh": {
-      "description": "How often the shared service polls Hydra. While checks keep failing it waits longer, up to an hour.",
+      "description": "How often the shared service polls Hydra. Intervals under an hour double while checks keep failing, up to an hour.",
       "label": "Refresh minutes"
     },
     "glyphs": {
