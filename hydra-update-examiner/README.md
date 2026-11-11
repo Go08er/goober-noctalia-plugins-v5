@@ -168,7 +168,7 @@ service:
 | --- | --- | --- | --- |
 | `channel_preset` | `select` | `nixos-unstable` | Selects a supported NixOS or Nixpkgs channel, or exposes `custom_channel`. |
 | `custom_channel` | `string` | empty | Exact supported channel name used only when `channel_preset` is `custom`; this is not an arbitrary Hydra URL. |
-| `refresh_interval_minutes` | `int` | `60` | Poll interval in minutes, from 1 through 1440. |
+| `refresh_interval_minutes` | `int` | `60` | Poll interval in minutes, from 1 through 1440. While checks keep failing it waits longer, up to an hour (see [Network behavior and limitations](#network-behavior-and-limitations)); A settings change or a successful Refresh returns it to this interval. |
 | `close_threshold` | `int` | `90` | Readiness percentage, from 1 through 100, at which the close state begins. |
 
 ### Widget appearance and glyph picker

@@ -25,7 +25,8 @@ All notable staging changes will be recorded here.
   Refresh never count when they fail, though a success of any of them still
   returns to the interval; a busy cache lock (another session fetching)
   counts as neither. Refresh itself is never delayed. With the default
-  60-minute interval nothing changes.
+  60-minute interval nothing changes. The interval setting's description and
+  the README say that checks wait longer while they keep failing.
 - Drop `tr` from the dependencies: nothing used it.
 
 ### Wall-in-One companion 0.3.1
