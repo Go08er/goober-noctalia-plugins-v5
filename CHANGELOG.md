@@ -2,6 +2,70 @@
 
 All notable staging changes will be recorded here.
 
+## 2026-11-10 — HUE 0.4.3 and Wall-in-One companion 0.3.1
+
+### Hydra Update Examiner 0.4.3
+
+- Stop the helper when Noctalia exits or dies. The helper's own parent is the
+  `timeout` wrapper, which outlives Noctalia, so 0.4.2's "or when the service
+  that started it exits" never happened. The service now passes its
+  process id (Noctalia's), and the helper watches that process as well.
+  Disabling, reloading or unloading the plugin still leaves a running helper
+  to its 50-second deadline.
+- Send a User-Agent naming the plugin, its version and this repository, for
+  example `hydra-update-examiner/0.4.3
+  (+https://github.com/Go08er/goober-noctalia-plugins-v5)`, so the operators of
+  Hydra and the channel servers can tell its requests apart and reach the
+  author. The version comes from the plugin's `plugin.toml`; without a
+  readable one it is left out. There is no setting to turn the header off, and
+  it also goes to redirect targets.
+- Back off after failed automatic checks. Each failure in a row doubles the
+  wait, up to one hour and never shorter than the configured interval; a
+  success or a settings change returns to the interval. Only polls started
+  by Noctalia's timer count. The startup poll, the poll a settings change
+  starts, a poll that waited for another to finish and anything started by
+  Refresh never count when they fail, though a success of any of them still
+  returns to the interval. While another session holds the cache lock, a poll
+  that gets a fresh cached result (under a minute old) counts as a success,
+  and one that gets only "Another refresh is already in progress" counts as
+  neither. Refresh itself is never delayed. With the default
+  60-minute interval nothing changes. The interval setting's description and
+  the README say that intervals under an hour double while checks keep
+  failing.
+- A Refresh pressed while a poll is running is queued and runs once when that
+  poll ends, instead of being dropped. The 30-second click cooldown still
+  applies (a click inside it is refused), and a click while the running poll
+  is itself a Refresh with the same settings is covered by it. After a
+  settings change the click is kept, so the poll for the new settings
+  bypasses the caches too.
+- Drop `tr` from the dependencies: nothing used it.
+- After updating in place, restart Noctalia (or disable and enable the plugin).
+  Noctalia replaces the plugin's files but keeps the running service on its
+  old code, so until then the parent-process watch, the failure backoff and the
+  queued Refresh above are not active (the helper, translations, widget and
+  panel are new at once). Going back to 0.4.2 in place without a restart makes
+  every check fail with "invalid JSON": the still-running 0.4.3 service passes
+  `--parent-pid`, which the 0.4.2 helper cannot handle. Noctalia 5.4.1 offers
+  a service no way to reload itself, so this is documented, not worked around.
+- Correct the 0.4.2 notes below, which overstated two things. They said "A
+  timeout or plugin unload can no longer leave a request running or the cache
+  locked". For a timeout that held in effect: the helper's 50-second deadline
+  and the 55-second `timeout` end it and free the lock before Noctalia's
+  60-second callback timeout fires. Only the unload half was overstated:
+  Noctalia cannot cancel a running command, so an unload never ended a
+  request, and only those deadlines do. And the helper did not stop "or when
+  the service that started it exits" in 0.4.2; that is the first item of this
+  entry. The 0.4.2 entry itself is left as it was published.
+
+### Wall-in-One companion 0.3.1
+
+- The panel's **Library** link, **Review** on the skipped-wallpapers banner
+  and plain **Open Wall-in-One** opened the app's Store. They now open its
+  Library (the `media` page, which every supported app accepts). After an
+  in-place update, restart Noctalia (or disable and enable the plugin): until
+  then the running service is the old one and plain **Open Wall-in-One** still
+  opens the Store.
+
 ## 2026-10-19 — Wall-in-One companion 0.3.0
 
 ### Wall-in-One companion 0.3.0

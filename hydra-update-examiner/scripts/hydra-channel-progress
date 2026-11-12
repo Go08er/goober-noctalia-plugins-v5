@@ -10,6 +10,46 @@ readonly MAX_RESPONSE_BYTES=16777216
 # Hydra's eval tabs show job counts far below a billion. Nine digits keep the
 # sum of all seven tabs exact in Bash and in jq.
 readonly MAX_COUNT_DIGITS=9
+# Every request says what it is: the plugin name and version, and where its
+# source lives, so the services' operators can reach its author. The version
+# is read from the plugin.toml next to scripts/, the one place it is kept, so
+# it cannot drift from the release. Without the file the version is left out
+# rather than one that may be wrong.
+readonly USER_AGENT_SOURCE="+https://github.com/Go08er/goober-noctalia-plugins-v5"
+user_agent="hydra-update-examiner (${USER_AGENT_SOURCE})"
+{
+  manifest_line=""
+  # Follow symbolic links so a link to this script still reads this plugin's
+  # manifest, not one next to the link. readlink is not a listed dependency
+  # and perl is, so perl reads each link. A link that cannot be followed
+  # leaves the version out. There is no cap on the chain: the kernel stops
+  # path resolution at 40 links, so bash cannot even start a longer chain, and
+  # a loop or dangling link never reaches this code. BASH_SOURCE[0] is unset
+  # when the script comes from stdin (bash -s, bash -c), where no path is
+  # known and the version is likewise left out.
+  manifest_script="${BASH_SOURCE[0]:-}"
+  while [[ -n "$manifest_script" && -L "$manifest_script" ]]; do
+    if ! manifest_target="$(perl -e 'print readlink($ARGV[0]) // exit 1' -- "$manifest_script")" \
+      || [[ -z "$manifest_target" ]]; then
+      manifest_script=""
+    elif [[ "$manifest_target" == /* || "$manifest_script" != */* ]]; then
+      manifest_script="$manifest_target"
+    else
+      manifest_script="${manifest_script%/*}/${manifest_target}"
+    fi
+  done
+  manifest_dir="."
+  [[ "$manifest_script" != */* ]] || manifest_dir="${manifest_script%/*}"
+  if [[ -n "$manifest_script" ]]; then
+    while IFS= read -r manifest_line || [[ -n "$manifest_line" ]]; do
+      if [[ "$manifest_line" =~ ^version\ =\ \"([0-9]+\.[0-9]+\.[0-9]+)\"$ ]]; then
+        user_agent="hydra-update-examiner/${BASH_REMATCH[1]} (${USER_AGENT_SOURCE})"
+        break
+      fi
+    done < "${manifest_dir}/../plugin.toml"
+  fi
+} 2>/dev/null
+readonly user_agent
 # These lifetimes reflect the endpoints' actual volatility: channel revisions
 # roll only around publication, candidate ids change less often than evaluation
 # counts, and gate/constituent data sits between those two rates.
@@ -73,6 +113,8 @@ deadline_seconds="$DEFAULT_DEADLINE_SECONDS"
 started_cs=0
 deadline_cs=0
 helper_parent="$PPID"
+watch_pid=""
+watch_start=""
 gate_changed=0
 gate_reopened=0
 progress_refreshed=0
@@ -96,6 +138,9 @@ Options:
   --close-threshold 1..100   Percent where the close state begins.
   --force-refresh            Bypass live-data TTLs for a user refresh.
   --deadline-seconds 1..50   Stop all work after this many seconds. Default: 50.
+  --parent-pid PID           Also stop when this process exits. For a caller that
+                             runs the helper under a wrapper such as timeout, so
+                             the helper's own parent is not the caller.
   -h, --help                 Show this help.
 
 Supported channels:
@@ -110,10 +155,23 @@ EOF
 # gate_status.<key>, and builds the tooltip from `facts`. `text` is a compact
 # protocol label: a readiness percentage, `Launched` (translated by the
 # service) or `ERR`.
+# The error placeholders reach jq as `--arg p_NAME VALUE` options, never as
+# positional arguments: jq parses options that follow --args, so a value such
+# as --bogus would be taken for one of jq's own options. error_param_args
+# holds them (see build_error_param_args); error_params reads them back.
 # shellcheck disable=SC2016 # $ARGS is a jq variable.
 readonly JQ_ERROR_PARAMS='def error_params:
-  [range(0; $ARGS.positional | length; 2) as $i
-    | {($ARGS.positional[$i]): ($ARGS.positional[$i + 1] // "")}] | add // {};'
+  $ARGS.named | with_entries(select(.key | startswith("p_")) | .key |= ltrimstr("p_"));'
+error_param_args=()
+
+# Turn NAME VALUE pairs into error_param_args. A NAME without a VALUE gets "".
+build_error_param_args() {
+  error_param_args=()
+  while (( $# > 0 )); do
+    error_param_args+=(--arg "p_$1" "${2-}")
+    shift $(( $# > 1 ? 2 : 1 ))
+  done
+}
 
 emit_without_jq() {
   printf '%s\n' '{"state":"error","presentationState":"error","pollState":"error","text":"ERR","icon":"server-off","iconColor":"error","textColor":"error","url":"","channel":"","stale":false,"staleAgeSeconds":0,"observedAt":0,"error":"missing_command","errorParams":{"command":"jq"}}'
@@ -123,18 +181,20 @@ emit_without_jq() {
 # Print an error result and exit. $1 is a stable error key; the remaining
 # arguments are NAME VALUE pairs for its placeholders.
 fail_json() {
+  build_error_param_args "${@:2}"
   jq -cn \
     --arg error "$1" \
     --arg icon "$stalled_icon" \
     --arg color "$stalled_color" \
     --arg channel "$channel" \
+    "${error_param_args[@]}" \
     "$JQ_ERROR_PARAMS"'
     {
       state: "error", presentationState: "error", pollState: "error",
       text: "ERR", icon: $icon, iconColor: $color, textColor: $color,
       url: "", channel: $channel, stale: false, staleAgeSeconds: 0,
       observedAt: 0, error: $error, errorParams: error_params
-    }' --args "${@:2}"
+    }'
   exit 0
 }
 
@@ -177,14 +237,29 @@ uptime_centiseconds() {
   fi
 }
 
-# True when the process that started the helper has exited. Nobody will read
-# the result, so the helper must not make more requests or keep the lock.
+# Set proc_stat to the fields of /proc/$1/stat after the command name: state,
+# parent, group, ... Fail when the process cannot be read (it is gone).
+proc_stat=()
+read_proc_stat() {
+  local stat_line
+  { IFS= read -r stat_line < "/proc/$1/stat"; } 2>/dev/null || return 1
+  read -r -a proc_stat <<< "${stat_line##*) }"
+}
+
+# True when whoever is waiting for the result has exited. Nobody will read it,
+# so the helper must not make more requests or keep the lock. Two things are
+# watched: the process that started the helper, and, when --parent-pid names a
+# caller behind a wrapper such as timeout (which outlives the caller), that
+# caller. A process id can be reused, so the caller's start time must also
+# match the one seen at startup; a zombie counts as gone.
 orphaned() {
-  local stat_line stat_rest
-  { IFS= read -r stat_line < "/proc/$$/stat"; } 2>/dev/null || return 1
-  stat_rest="${stat_line##*) }"
-  stat_rest="${stat_rest#* }"
-  [[ "${stat_rest%% *}" != "$helper_parent" ]]
+  read_proc_stat "$$" || return 1
+  [[ "${proc_stat[1]}" == "$helper_parent" ]] || return 0
+  if [[ -n "$watch_pid" ]]; then
+    read_proc_stat "$watch_pid" || return 0
+    [[ "${proc_stat[0]}" != Z && "${proc_stat[0]}" != X && "${proc_stat[19]}" == "$watch_start" ]] || return 0
+  fi
+  return 1
 }
 
 stop_if_orphaned() {
@@ -261,6 +336,7 @@ fetch_url() {
   local -a args=(-fsSL --proto '=https' --proto-redir '=https'
     --connect-timeout 5 --max-filesize "$MAX_RESPONSE_BYTES")
 
+  args+=(-H "User-Agent: $user_agent")
   if [[ -n "$accept" ]]; then
     args+=(-H "Accept: $accept")
   fi
@@ -282,6 +358,7 @@ fetch_optional_url() {
   local -a args=(-sSL -w $'\n%{http_code}' --proto '=https' --proto-redir '=https'
     --connect-timeout 5 --max-filesize "$MAX_RESPONSE_BYTES")
 
+  args+=(-H "User-Agent: $user_agent")
   if [[ -n "$accept" ]]; then
     args+=(-H "Accept: $accept")
   fi
@@ -1262,8 +1339,8 @@ render_status() {
   local channel_rev candidate_rev channel_short_rev="" eval_short_rev=""
   local readiness readiness_percent="" detail launched=false readiness_number color icon
   local raw_state presentation_state observed_at stale=false stale_age=0 error_key=""
-  local -a error_params=()
 
+  error_param_args=()
   channel="$(entry_string '.discovery.resolvedChannel')"
   project="$(entry_string '.discovery.project')"
   jobset="$(entry_string '.discovery.jobset')"
@@ -1380,7 +1457,7 @@ render_status() {
     stale_age=$((now > observed_at ? now - observed_at : 0))
     raw_state="stale"
     error_key="$refresh_error"
-    error_params=("${refresh_error_params[@]}")
+    build_error_param_args "${refresh_error_params[@]}"
   fi
 
   jq -cn \
@@ -1413,6 +1490,7 @@ render_status() {
     --arg failed "$failed" \
     --arg evalRevision "$eval_short_rev" \
     --arg channelRevision "$channel_short_rev" \
+    "${error_param_args[@]}" \
     "$JQ_ERROR_PARAMS"'
     def number: if . == "" then null else tonumber end;
     {
@@ -1431,7 +1509,7 @@ render_status() {
         total: ($total | number), failed: ($failed | number),
         evalRevision: $evalRevision, channelRevision: $channelRevision
       } | with_entries(select(.value != null and .value != "")))
-    }' --args "${error_params[@]}"
+    }'
 }
 
 # Serve the snapshot from before this run as stale, or fail without one. The
@@ -1510,6 +1588,12 @@ while [[ $# -gt 0 ]]; do
       deadline_seconds="${2:-}"
       shift 2
       ;;
+    --parent-pid)
+      require_arg "$1" "${2:-}"
+      [[ "${2:-}" =~ ^[1-9][0-9]{0,9}$ ]] || fail_json invalid_argument option "$1"
+      watch_pid="$2"
+      shift 2
+      ;;
     -h|--help)
       usage
       exit 0
@@ -1531,7 +1615,7 @@ launched_icon="$(safe_icon "$launched_icon" "rocket")"
 if ! command -v jq >/dev/null 2>&1; then
   emit_without_jq
 fi
-for cmd in curl timeout perl grep awk sed head tr date cat flock mkdir mv rm; do
+for cmd in curl timeout perl grep awk sed head date cat flock mkdir mv rm; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
     fail_json missing_command command "$cmd"
   fi
@@ -1543,6 +1627,11 @@ if ! [[ "$deadline_seconds" =~ ^[1-9][0-9]?$ ]] || (( deadline_seconds > DEFAULT
   deadline_seconds="$DEFAULT_DEADLINE_SECONDS"
 fi
 deadline_cs=$(( started_cs + deadline_seconds * 100 ))
+if [[ -n "$watch_pid" ]]; then
+  # A caller that is already gone leaves watch_start empty, which orphaned()
+  # reports as soon as the first check runs.
+  { read_proc_stat "$watch_pid" && watch_start="${proc_stat[19]}"; } || true
+fi
 
 now="$(epoch_now)"
 channel_key="$(cache_key_for_channel "$configured_channel")"

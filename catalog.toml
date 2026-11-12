@@ -3,7 +3,7 @@
 [[plugin]]
 id = "goober/hydra-update-examiner"
 name = "Hydra Update Examiner"
-version = "0.4.2"
+version = "0.4.3"
 author = "goober"
 license = "MIT"
 icon = "server-bolt"
@@ -11,12 +11,12 @@ description = "Shows NixOS and Nixpkgs channel readiness from Hydra gate status.
 deprecated = false
 plugin_api = 15
 tags = ["bar", "indicator", "nixos", "system"]
-dependencies = ["bash", "curl", "jq", "perl", "grep", "awk", "sed", "head", "tr", "date", "cat", "flock", "mkdir", "mv", "rm", "timeout", "xdg-open"]
+dependencies = ["bash", "curl", "jq", "perl", "grep", "awk", "sed", "head", "date", "cat", "flock", "mkdir", "mv", "rm", "timeout", "xdg-open"]
 
 [[plugin]]
 id = "goober/wall-in-one"
 name = "Wall-in-One"
-version = "0.3.0"
+version = "0.3.1"
 author = "goober"
 license = "MIT"
 icon = "library-photo"

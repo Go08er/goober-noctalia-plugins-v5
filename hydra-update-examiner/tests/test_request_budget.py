@@ -18,9 +18,11 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import tempfile
 import textwrap
 import time
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -81,7 +83,11 @@ while (($# > 0)); do
     --max-filesize)
       max_bytes="$2"; shift 2 ;;
     -H|--header)
-      accept="${2:-}"
+      if [[ "${2:-}" == User-Agent:* ]]; then
+        printf '%s\n' "${2:-}" >> "$HYDRA_FAKE_REQUEST_LOG.agents"
+      else
+        accept="${2:-}"
+      fi
       shift 2
       ;;
     -o|--output)
@@ -455,7 +461,16 @@ class FixtureRun:
         return rows
 
     def clear_requests(self) -> None:
+        """Forget the requests so far: the request log and the User-Agent log."""
         self.log.write_text("", encoding="utf-8")
+        self.log.with_name(self.log.name + ".agents").write_text("", encoding="utf-8")
+
+    def user_agents(self) -> list[str]:
+        """The User-Agent header of each request, in order (empty if none sent)."""
+        agents = self.log.with_name(self.log.name + ".agents")
+        if not agents.exists():
+            return []
+        return agents.read_text(encoding="utf-8").splitlines()
 
     @property
     def cache_file(self) -> Path:
@@ -1475,6 +1490,300 @@ class RequestBudgetTests(unittest.TestCase):
             parent.stdout.close()
             kill_session(parent.pid)
 
+    def test_an_invalid_argument_yields_the_error_json(self) -> None:
+        """Option-like names and values reach the error JSON, not jq's own parser."""
+        for args in (
+            ("--parent-pid", "abc"),
+            ("--parent-pid", "--deadline-seconds"),
+            ("--parent-pid",),
+            ("--deadline-seconds",),
+            ("--bogus",),
+        ):
+            with self.subTest(args=args):
+                payload, completed = self.fixture.run(extra_args=args)
+                self.assertEqual(completed.returncode, 0)
+                self.assertEqual(payload["state"], "error")
+                self.assertEqual(payload["error"], "invalid_argument")
+                self.assertEqual(payload["errorParams"], {"option": args[0]})
+                self.assertEqual(completed.stderr, "")
+                self.assertEqual(self.fixture.requests(), [])
+
+    def error_param_snippet(self) -> str:
+        """The helper's placeholder plumbing and fail_json, cut out as bash source."""
+        text = HELPER.read_text(encoding="utf-8")
+        plumbing = text[text.index("readonly JQ_ERROR_PARAMS"):text.index("emit_without_jq()")]
+        start = text.index("fail_json() {")
+        fail_json = text[start:text.index("\n}\n", start) + 3]
+        return "stalled_icon=i stalled_color=c channel=ch\n" + plumbing + fail_json
+
+    def run_error_snippet(self, body: str) -> str:
+        completed = subprocess.run(
+            ["bash", "-c", self.error_param_snippet() + "\n" + body],
+            text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20, check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stderr, "")
+        return completed.stdout.strip()
+
+    def test_error_placeholders_are_values_even_when_odd(self) -> None:
+        """A NAME without a VALUE is "", and no value is ever a jq option."""
+        for call, want in (
+            ("fail_json k name", {"name": ""}),
+            ("fail_json k name ''", {"name": ""}),
+            ("fail_json k name --bogus", {"name": "--bogus"}),
+            ("fail_json k a 1 b", {"a": "1", "b": ""}),
+            ("fail_json k", {}),
+        ):
+            with self.subTest(call=call):
+                payload = json.loads(self.run_error_snippet(call))
+                self.assertEqual(payload["errorParams"], want)
+                self.assertEqual(payload["error"], "k")
+
+    def test_render_status_reads_its_placeholders_like_fail_json(self) -> None:
+        """Both paths share one reader, so hostile values cannot reach jq's parser."""
+        out = self.run_error_snippet(
+            'build_error_param_args channel --bogus project; '
+            "jq -cn --arg x 1 \"${error_param_args[@]}\" \"$JQ_ERROR_PARAMS\"' error_params'"
+        )
+        self.assertEqual(json.loads(out), {"channel": "--bogus", "project": ""})
+        text = HELPER.read_text(encoding="utf-8")
+        render = text[text.index("render_status() {"):text.index("handle_refresh_failure() {")]
+        self.assertNotIn("--args", render)
+
+    def test_requests_identify_the_plugin_and_its_version(self) -> None:
+        """Every request says hydra-update-examiner/<plugin.toml version> and the source link, nothing else."""
+        version = re.search(
+            r'^version = "([^"]+)"$', (PLUGIN / "plugin.toml").read_text(), re.MULTILINE
+        )
+        assert version is not None
+        self.fixture.run()
+        requests = self.fixture.requests()
+        self.assertGreaterEqual(len(requests), 3)
+        self.assertEqual(
+            self.fixture.user_agents(),
+            [
+                f"User-Agent: hydra-update-examiner/{version.group(1)}"
+                " (+https://github.com/Go08er/goober-noctalia-plugins-v5)"
+            ]
+            * len(requests),
+        )
+
+    def test_clearing_the_requests_clears_their_user_agents_too(self) -> None:
+        self.fixture.run()
+        self.assertTrue(self.fixture.requests())
+        self.assertEqual(len(self.fixture.user_agents()), len(self.fixture.requests()))
+        self.fixture.clear_requests()
+        self.assertEqual(self.fixture.requests(), [])
+        self.assertEqual(self.fixture.user_agents(), [])
+        self.fixture.run(extra_args=("--force-refresh",))
+        self.assertEqual(len(self.fixture.user_agents()), len(self.fixture.requests()))
+
+    def user_agent_through(self, helper: Path) -> set[str]:
+        self.fixture.clear_requests()
+        _, completed = self.fixture.run(helper=helper, extra_args=("--force-refresh",))
+        self.last_stderr = completed.stderr
+        agents = set(self.fixture.user_agents())
+        self.assertTrue(self.fixture.requests())
+        return agents
+
+    def test_an_orphaned_helper_makes_no_further_request_within_a_stage(self) -> None:
+        """Stable-alias discovery asks for several candidates in a row.
+
+        The parent dies during the second request. The stage-boundary check
+        is not reached before the next candidate, so only the check made
+        before each request keeps it from asking again.
+        """
+        # No candidate is in the listing, so each one is asked for in turn.
+        self.fixture.set_channel_listing()
+        parent = subprocess.Popen(
+            ["bash", "-c", '"$0" --channel nixos-stable >/dev/null 2>&1 & echo "$!"; wait', str(HELPER)],
+            cwd=REPOSITORY,
+            env=self.fixture.environment(HYDRA_FAKE_DELAY="1.5", HYDRA_FAKE_FAIL_PATTERN="git-revision"),
+            text=True,
+            stdout=subprocess.PIPE,
+            start_new_session=True,
+        )
+        try:
+            assert parent.stdout is not None
+            helper = Path(f"/proc/{int(parent.stdout.readline())}")
+            deadline = time.monotonic() + 15
+            while len(self.fixture.requests()) < 2 and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual(len(self.fixture.requests()), 2, self.fixture.requests())
+            parent.kill()
+            parent.wait(timeout=5)
+            deadline = time.monotonic() + 15
+            while helper.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertFalse(helper.exists(), "orphaned helper kept running")
+            self.assertEqual(len(self.fixture.requests()), 2, self.fixture.requests())
+            self.assertTrue(lock_is_free(self.fixture.lock_file))
+        finally:
+            parent.stdout.close()
+            kill_session(parent.pid)
+
+    def test_a_symlinked_helper_reads_its_own_plugins_manifest(self) -> None:
+        """The version comes from the real script's plugin, not from the link's neighbor."""
+        version = re.search(
+            r'^version = "([^"]+)"$', (PLUGIN / "plugin.toml").read_text(), re.MULTILINE
+        )
+        assert version is not None
+        want = {
+            f"User-Agent: hydra-update-examiner/{version.group(1)}"
+            " (+https://github.com/Go08er/goober-noctalia-plugins-v5)"
+        }
+        other = self.fixture.root / "other"
+        (other / "scripts").mkdir(parents=True)
+        (other / "plugin.toml").write_text('version = "9.9.9"\n', encoding="utf-8")
+        absolute = other / "scripts" / "absolute-link"
+        absolute.symlink_to(HELPER)
+        relative = other / "scripts" / "relative-link"
+        relative.symlink_to(os.path.relpath(HELPER, relative.parent))
+        chain = other / "scripts" / "chain-link"
+        chain.symlink_to("absolute-link")
+        for link in (absolute, relative, chain):
+            with self.subTest(link=link.name):
+                self.assertEqual(self.user_agent_through(link), want)
+
+    def test_only_an_exact_version_line_names_a_version(self) -> None:
+        """Anything but version = "x.y.z" alone on its line is left out, not guessed."""
+        bare = {
+            "User-Agent: hydra-update-examiner"
+            " (+https://github.com/Go08er/goober-noctalia-plugins-v5)"
+        }
+        for name, manifest in (
+            ("pre-release", 'version = "0.5.0-rc.1"\n'),
+            ("no spaces", 'version="0.4.3"\n'),
+            ("crlf", 'version = "0.4.3"\r\n'),
+            ("comment", 'version = "0.4.3" # note\n'),
+            ("space inside", 'version = "a b"\n'),
+            ("two parts", 'version = "0.4"\n'),
+            ("indented", ' version = "0.4.3"\n'),
+            ("single quotes", "version = '0.4.3'\n"),
+        ):
+            with self.subTest(manifest=name):
+                plugin = self.fixture.root / f"odd-{name.replace(' ', '-')}"
+                (plugin / "scripts").mkdir(parents=True)
+                copy = plugin / "scripts" / "hydra-channel-progress"
+                shutil.copy(HELPER, copy)
+                (plugin / "plugin.toml").write_bytes(manifest.encode())
+                self.assertEqual(self.user_agent_through(copy), bare)
+                self.assertEqual(self.last_stderr, "")
+
+    def test_a_helper_without_its_manifest_sends_no_version(self) -> None:
+        """No readable plugin.toml next to scripts/: the name and source only."""
+        lone = self.fixture.root / "lone" / "scripts"
+        lone.mkdir(parents=True)
+        copy = lone / "hydra-channel-progress"
+        shutil.copy(HELPER, copy)
+        self.assertEqual(
+            self.user_agent_through(copy),
+            {"User-Agent: hydra-update-examiner"
+             " (+https://github.com/Go08er/goober-noctalia-plugins-v5)"},
+        )
+        # Looking for the manifest must not leak "No such file" onto stderr.
+        self.assertEqual(self.last_stderr, "")
+        # A link to that copy follows it, and so reads the copy's manifest.
+        (lone.parent / "plugin.toml").write_text('version = "9.9.9"\n', encoding="utf-8")
+        elsewhere = self.fixture.root / "elsewhere" / "scripts"
+        elsewhere.mkdir(parents=True)
+        (elsewhere.parent / "plugin.toml").write_text('version = "8.8.8"\n', encoding="utf-8")
+        link = elsewhere / "hydra-channel-progress"
+        link.symlink_to(copy)
+        self.assertEqual(
+            self.user_agent_through(link),
+            {"User-Agent: hydra-update-examiner/9.9.9"
+             " (+https://github.com/Go08er/goober-noctalia-plugins-v5)"},
+        )
+
+    def test_a_busy_lock_serves_a_fresh_cache_as_success_and_an_old_one_as_in_progress(self) -> None:
+        """What the service counts: fresh cache = ordinary result, old = refresh_in_progress."""
+        self.fixture.run()  # seed the cache at START_TIME
+        holder = subprocess.Popen(["flock", str(self.fixture.lock_file), "sleep", "30"])
+        try:
+            deadline = time.monotonic() + 5
+            while lock_is_free(self.fixture.lock_file) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertFalse(lock_is_free(self.fixture.lock_file), "the holder has no lock")
+            self.fixture.clear_requests()
+            self.fixture.set_now(START_TIME + 10)
+            fresh, _ = self.fixture.run()
+            self.assertFalse(fresh["stale"])
+            self.assertEqual(fresh["error"], "")
+            self.assertIn(fresh["state"], ("running", "close", "stalled", "launched"))
+            self.fixture.set_now(START_TIME + 200)
+            old, _ = self.fixture.run()
+            self.assertEqual(old["state"], "stale")
+            self.assertEqual(old["error"], "refresh_in_progress")
+            self.assertEqual(self.fixture.requests(), [])
+        finally:
+            holder.terminate()
+            holder.wait(timeout=5)
+
+    def declared_dependencies(self) -> list[str]:
+        manifest = tomllib.loads((PLUGIN / "plugin.toml").read_text(encoding="utf-8"))
+        return list(manifest["dependencies"])
+
+    def test_the_service_requires_exactly_the_declared_dependencies(self) -> None:
+        """tr (or anything undeclared) must not come back as a hard requirement."""
+        source = (PLUGIN / "service.luau").read_text(encoding="utf-8")
+        block = re.search(r"local REQUIRED_COMMANDS = \{(.*?)\n\}", source, re.DOTALL)
+        assert block is not None
+        required = re.findall(r'"([^"]+)"', block.group(1))
+        # xdg-open is only needed to open Hydra in a browser, and is checked there.
+        declared = [name for name in self.declared_dependencies() if name != "xdg-open"]
+        self.assertEqual(sorted(required), sorted(declared))
+        self.assertNotIn("tr", required)
+
+    def test_the_helper_checks_exactly_the_declared_commands(self) -> None:
+        """Its own loop: the manifest minus bash (itself), jq (checked first) and xdg-open."""
+        text = HELPER.read_text(encoding="utf-8")
+        loop = re.search(r"^for cmd in ([a-z ]+); do$", text, re.MULTILINE)
+        assert loop is not None
+        checked = loop.group(1).split()
+        declared = [
+            name for name in self.declared_dependencies()
+            if name not in ("bash", "jq", "xdg-open")
+        ]
+        self.assertEqual(sorted(checked), sorted(declared))
+        self.assertIn("command -v jq", text)
+
+    def test_the_helper_runs_with_only_the_declared_commands_on_its_path(self) -> None:
+        """A PATH holding just the declared commands (plus the fake curl's own) is enough."""
+        only = self.fixture.root / "only-declared"
+        only.mkdir()
+        # wc and sleep are used by the test's fake curl, not by the helper.
+        wanted = [n for n in self.declared_dependencies() if n != "xdg-open"]
+        for name in wanted + ["wc", "sleep"]:
+            found = shutil.which(name) if name != "curl" else str(self.fixture.bin / "curl")
+            self.assertIsNotNone(found, name)
+            (only / name).symlink_to(found)
+        env = self.fixture.environment()
+        env["PATH"] = str(only)
+        payload, completed = self.fixture.run(env=env, extra_args=("--force-refresh",))
+        self.assertEqual(completed.stderr, "")
+        self.assertNotEqual(payload["state"], "error", payload)
+        self.assertTrue(self.fixture.requests())
+
+    def test_a_helper_read_from_stdin_still_answers_without_a_version(self) -> None:
+        """bash -s < helper has no script path: no version, but a normal answer."""
+        self.fixture.clear_requests()
+        for command in (["bash", "-s", "--", "--channel", "nixos-unstable", "--force-refresh"],):
+            with HELPER.open("rb") as script:
+                completed = subprocess.run(
+                    command, stdin=script, cwd=REPOSITORY, env=self.fixture.environment(),
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    timeout=20, check=False,
+                )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertEqual(json.loads(completed.stdout.splitlines()[-1])["channel"], "nixos-unstable")
+        self.assertTrue(self.fixture.requests())
+        self.assertEqual(
+            set(self.fixture.user_agents()),
+            {"User-Agent: hydra-update-examiner"
+             " (+https://github.com/Go08er/goober-noctalia-plugins-v5)"},
+        )
+
     def test_malformed_eval_counts_use_the_stale_fallback(self) -> None:
         """H-5: HTML counts are bounded decimals, validated before arithmetic."""
         self.fixture.run()
@@ -1739,7 +2048,9 @@ SERVICE_HOST_PREFIX = r"""
     local monotonicNow = 5000
     local os = { clock = if HAS_MONOTONIC then function() return monotonicNow end else nil }
     local launches = {}
+    local runAsyncResult = true
     local decoded = {}
+    local intervals = {}
     local stateValues = {}
     local stateWatchers = {}
     local config = {
@@ -1755,7 +2066,7 @@ SERVICE_HOST_PREFIX = r"""
         end,
         tr = function(key, _arguments) return key end,
         log = function(_message) end,
-        setUpdateInterval = function(_interval) end,
+        setUpdateInterval = function(interval) table.insert(intervals, interval) end,
         string = { trim = function(value) return (string.gsub(value, "^%s*(.-)%s*$", "%1")) end },
         commandExists = function(_command) return true end,
         pluginDir = function() return "/fixture/plugin" end,
@@ -1763,7 +2074,7 @@ SERVICE_HOST_PREFIX = r"""
         notifyError = function(_title, _message) end,
         runAsync = function(command, callback, _timeout)
             table.insert(launches, { command = command, callback = callback })
-            return true
+            return runAsyncResult
         end,
         json = { decode = function(raw) return decoded[raw], nil end },
         state = {
@@ -1786,6 +2097,41 @@ SERVICE_HOST_PREFIX = r"""
         stale = false,
         observedAt = 1700000000,
     }
+    decoded["stale"] = {
+        state = "stale",
+        stale = true,
+        text = "73%",
+        tooltip = "fixture tooltip",
+        url = "https://hydra.nixos.org/jobset/nixos/unstable/evals",
+        channel = "nixos-unstable",
+        error = "fetch_failed",
+        observedAt = 1700000000,
+    }
+    -- The helper's answers while another session holds the cache lock.
+    decoded["busy_stale"] = {
+        state = "stale",
+        stale = true,
+        text = "73%",
+        tooltip = "fixture tooltip",
+        url = "https://hydra.nixos.org/jobset/nixos/unstable/evals",
+        channel = "nixos-unstable",
+        error = "refresh_in_progress",
+        observedAt = 1700000000,
+    }
+    -- The helper refusing a request for a reason of its own: not a busy lock.
+    decoded["refused_error"] = {
+        state = "error",
+        text = "ERR",
+        channel = "nixos-unstable",
+        error = "unsupported_channel",
+    }
+    decoded["busy_error"] = {
+        state = "error",
+        text = "ERR",
+        channel = "nixos-unstable",
+        error = "refresh_in_progress",
+    }
+    local function lastInterval() return intervals[#intervals] end
     local function complete(index, stdout)
         launches[index].callback({
             exitCode = 0,
@@ -1863,6 +2209,224 @@ class ServiceClockTests(LuauHarness):
         )
 
 
+SERVICE_STANDIN = r'''
+import subprocess, sys, time
+# Stands in for Noctalia: runs the command the way runAsync does (/bin/sh -c)
+# and then just stays alive until the test kills it.
+subprocess.Popen(["/bin/sh", "-c", sys.argv[1]], stdout=subprocess.DEVNULL,
+                 stderr=subprocess.DEVNULL)
+time.sleep(120)
+'''
+
+
+def in_pid_namespace(*command: str) -> list[str]:
+    """Run COMMAND as init of a private user and PID namespace.
+
+    --kill-child ties the namespace to the unshare process: when that process
+    dies, however it dies, the kernel kills the namespace's init and with it
+    everything inside. Without it, killing unshare alone leaves the forked
+    init (and whatever it started) running on its own.
+    """
+    return ["unshare", "-Urpf", "--kill-child", "--mount-proc", *command]
+
+
+def pid_namespace_problem() -> str | None:
+    """Why a private PID namespace cannot be made here, or None if it can."""
+    if shutil.which("unshare") is None:
+        return "the unshare command is not installed"
+    probe = subprocess.run(
+        in_pid_namespace("true"),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+    if probe.returncode == 0:
+        return None
+    detail = probe.stderr.strip() or f"exit status {probe.returncode}"
+    return f"unprivileged user and PID namespaces are not available ({detail})"
+
+
+def skip_without_pid_namespaces(test: unittest.TestCase) -> None:
+    """Skip LOUDLY: a skipped test is a guard nobody is exercising.
+
+    Such hosts (for example a CI runner whose AppArmor policy restricts
+    unprivileged user namespaces) must still pass, so this skips rather than
+    fails, but it says so on stderr, and as a GitHub Actions warning when run
+    there, instead of leaving only an "s" in the progress line.
+    """
+    problem = pid_namespace_problem()
+    if problem is None:
+        return
+    message = (
+        f"{test.id()} SKIPPED, NOT EXERCISED: {problem}. "
+        "The PID-reuse guard of the helper was not tested in this run."
+    )
+    print(f"\nWARNING: {message}", file=sys.stderr, flush=True)
+    if os.environ.get("GITHUB_ACTIONS"):
+        print(f"::warning title=Test skipped::{message}", flush=True)
+    test.skipTest(message)
+
+
+class ProductionShapeTests(LuauHarness):
+    """The command service.luau really builds, run under a stand-in service."""
+
+    def production_command(self) -> str:
+        """Ask service.luau (on the mock host) for its first helper command."""
+        prefix = textwrap.dedent(SERVICE_HOST_PREFIX).replace(
+            '"/fixture/plugin"', json.dumps(str(PLUGIN))
+        )
+        prefix = "local HAS_MONOTONIC = true\n" + prefix
+        output = self.run_entry(
+            "service.luau",
+            prefix,
+            r"""
+            assert(#launches == 1, "service did not start its first fetch")
+            print("COMMAND:" .. launches[1].command)
+            """,
+        )
+        lines = [line for line in output.splitlines() if line.startswith("COMMAND:")]
+        self.assertEqual(len(lines), 1, output)
+        return lines[0][len("COMMAND:"):]
+
+    def stop_after_killing_the_service(self, *, reap: bool) -> None:
+        command = self.production_command()
+        self.assertIn("timeout -k 3s 55s bash", command)
+        fixture = FixtureRun()
+        service = None
+        try:
+            service = subprocess.Popen(
+                ["python3", "-c", SERVICE_STANDIN, command],
+                cwd=REPOSITORY,
+                env=fixture.environment(HYDRA_FAKE_DELAY="3"),
+                start_new_session=True,
+            )
+            deadline = time.monotonic() + 15
+            while not fixture.requests() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual(len(fixture.requests()), 1)
+            service.kill()  # the stand-in's exact PID
+            if reap:
+                service.wait(timeout=5)
+            else:
+                # Not reaped: the killed service lingers as a zombie, still
+                # present in /proc, until this test waits for it below.
+                deadline = time.monotonic() + 5
+                state = ""
+                while state != "Z" and time.monotonic() < deadline:
+                    state = Path(f"/proc/{service.pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+                    time.sleep(0.02)
+                self.assertEqual(state, "Z", "the stand-in should be a zombie")
+            # The request in flight may finish (3 s); nothing may follow it.
+            left = wait_for_empty_session(service.pid, 9)
+            self.assertEqual(left, [], "helper outlived its service")
+            if not reap:
+                self.assertTrue(
+                    Path(f"/proc/{service.pid}").exists(), "the zombie was reaped early"
+                )
+            self.assertLessEqual(len(fixture.requests()), 2, fixture.requests())
+            self.assertTrue(lock_is_free(fixture.lock_file))
+            self.assertFalse(fixture.cache_file.exists())
+        finally:
+            if service is not None:
+                kill_session(service.pid)
+                service.wait(timeout=5)
+            fixture.close()
+
+    def test_helper_stops_when_the_service_exits(self) -> None:
+        """service -> sh -> timeout -> helper: killing the service stops the helper.
+
+        The helper's own parent is the GNU timeout wrapper, which outlives the
+        service, so the helper has to watch the service itself.
+        """
+        self.stop_after_killing_the_service(reap=True)
+
+    def test_helper_stops_when_the_service_is_a_zombie(self) -> None:
+        """A dead service nobody has waited for yet still has a /proc entry."""
+        self.stop_after_killing_the_service(reap=False)
+
+    def test_helper_stops_when_the_service_pid_is_reused(self) -> None:
+        """The watched PID now belongs to another process: not our service.
+
+        Runs in a private PID namespace so the PID can be handed to a new
+        process deterministically, without touching any real process.
+        """
+        skip_without_pid_namespaces(self)
+        script = r"""
+        sleep 100 & victim=$!
+        "$1" --channel nixos-unstable --parent-pid "$victim" >/dev/null 2>"$2" &
+        helper=$!
+        for _ in $(seq 300); do
+          [ -s "$HYDRA_FAKE_REQUEST_LOG" ] && break
+          sleep 0.05
+        done
+        [ -s "$HYDRA_FAKE_REQUEST_LOG" ] || exit 90
+        kill "$victim"
+        wait "$victim" 2>/dev/null
+        echo $((victim - 1)) >/proc/sys/kernel/ns_last_pid || exit 91
+        sleep 100 & reused=$!
+        [ "$reused" = "$victim" ] || exit 92
+        # A live process now has the watched PID, with a later start time.
+        wait "$helper"
+        status=$?
+        kill "$reused"
+        exit "$status"
+        """
+        fixture = FixtureRun()
+        errors = fixture.root / "helper.err"
+        runner = None
+        try:
+            runner = subprocess.Popen(
+                in_pid_namespace("sh", "-c", script, "sh", str(HELPER), str(errors)),
+                cwd=REPOSITORY,
+                env=fixture.environment(HYDRA_FAKE_DELAY="2"),
+                start_new_session=True,
+            )
+            status = runner.wait(timeout=40)
+            self.assertNotIn(status, (90, 91, 92), f"namespace setup failed ({status})")
+            self.assertEqual(status, 1, errors.read_text())
+            self.assertIn("parent process exited", errors.read_text())
+            self.assertLessEqual(len(fixture.requests()), 2, fixture.requests())
+            self.assertTrue(lock_is_free(fixture.lock_file))
+        finally:
+            if runner is not None:
+                if runner.poll() is None:
+                    # runner is the unshare process itself. --kill-child makes
+                    # its death take the namespace's init, and so everything
+                    # inside, with it.
+                    runner.kill()
+                    runner.wait(timeout=5)
+            fixture.close()
+
+    def test_killing_the_namespace_runner_takes_the_namespace_down(self) -> None:
+        """The cleanup of the PID-reuse test leaves nothing running."""
+        skip_without_pid_namespaces(self)
+        runner = subprocess.Popen(
+            in_pid_namespace("sh", "-c", "sleep 60 & wait"),
+            start_new_session=True,
+        )
+        init = None
+        try:
+            children = Path(f"/proc/{runner.pid}/task/{runner.pid}/children")
+            deadline = time.monotonic() + 10
+            while init is None and time.monotonic() < deadline:
+                found = children.read_text().split() if children.exists() else []
+                init = int(found[0]) if found else None
+                time.sleep(0.02)
+            self.assertIsNotNone(init, "unshare did not start the namespace's init")
+            runner.kill()  # our own Popen
+            runner.wait(timeout=5)
+            deadline = time.monotonic() + 5
+            while Path(f"/proc/{init}").exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertFalse(
+                Path(f"/proc/{init}").exists(), "the namespace's init outlived its runner"
+            )
+        finally:
+            runner.kill()
+            runner.wait(timeout=5)
+
+
 def luau_literal(value: object) -> str:
     """Render decoded JSON as a Luau constructor, as noctalia.json.decode would."""
     if value is None:
@@ -1912,6 +2476,562 @@ TRANSLATING_HOST = r"""
     end
     decoded["payload"] = __PAYLOAD__
 """
+
+
+class ServiceHarness(LuauHarness):
+    """service.luau on the mock host, with the host's checks appended."""
+
+    def run_service(self, checks: str, *, monotonic: bool) -> None:
+        prefix = (
+            f"local HAS_MONOTONIC = {'true' if monotonic else 'false'}\n"
+            + textwrap.dedent(SERVICE_HOST_PREFIX)
+        )
+        self.run_entry("service.luau", prefix, checks)
+
+
+class ServiceBackoffTests(ServiceHarness):
+    """After consecutive failed polls the automatic poll interval doubles."""
+
+    def test_failures_double_the_interval_up_to_an_hour_and_success_resets(self) -> None:
+        self.run_service(
+            r"""
+            local MINUTE = 60000
+            assert(lastInterval() == 60 * MINUTE, "start at the configured interval")
+            complete(1, "running")
+            config.refresh_interval_minutes = 1
+            onConfigChanged()
+            assert(lastInterval() == MINUTE)
+            complete(2, "running")
+            assert(lastInterval() == MINUTE, "a success keeps the configured interval")
+
+            -- Failures of every kind: exit code, timeout, bad JSON, a helper
+            -- that answers with its stale cache or with an error of its own,
+            -- and output the host cut short. (A command that never started
+            -- has its own test.)
+            local function failWith(kind)
+                monotonicNow += 60
+                update()
+                local index = #launches
+                local callback = launches[index].callback
+                if kind == "exit" then
+                    callback({ exitCode = 22, stdout = "", stderr = "boom", timedOut = false })
+                elseif kind == "timeout" then
+                    callback({ exitCode = 124, stdout = "", stderr = "", timedOut = true })
+                elseif kind == "json" then
+                    callback({ exitCode = 0, stdout = "not json", stderr = "", timedOut = false })
+                elseif kind == "stale" then
+                    complete(index, "stale")
+                elseif kind == "error" then
+                    complete(index, "refused_error")
+                elseif kind == "truncated" then
+                    callback({ exitCode = 0, stdout = "running", stderr = "", timedOut = false, stdoutTruncated = true })
+                elseif kind == "stderr truncated" then
+                    callback({ exitCode = 0, stdout = "running", stderr = "x", timedOut = false, stderrTruncated = true })
+                end
+            end
+            local expected = { 2, 4, 8, 16, 32, 60, 60 }
+            local kinds = { "exit", "timeout", "json", "stale", "error", "truncated", "stderr truncated" }
+            for i, minutes in ipairs(expected) do
+                failWith(kinds[i])
+                assert(
+                    lastInterval() == minutes * MINUTE,
+                    "failure " .. i .. " (" .. kinds[i] .. "): " .. tostring(lastInterval())
+                )
+            end
+
+            -- A success returns to the configured interval at once.
+            monotonicNow += 3600
+            update()
+            complete(#launches, "running")
+            assert(lastInterval() == MINUTE, "success did not reset: " .. tostring(lastInterval()))
+            """,
+            monotonic=True,
+        )
+
+    def test_backoff_is_never_shorter_than_the_configured_interval(self) -> None:
+        self.run_service(
+            r"""
+            local MINUTE = 60000
+            for _, minutes in ipairs({ 30, 60, 90, 1440 }) do
+                config.refresh_interval_minutes = minutes
+                complete(#launches, "running")
+                onConfigChanged()
+                for _ = 1, 4 do
+                    launches[#launches].callback({ exitCode = 22, stdout = "", stderr = "x", timedOut = false })
+                    monotonicNow += 60
+                    update()
+                end
+                -- Doubling stops at an hour, or at the configured interval if
+                -- that is already longer.
+                local want = math.max(minutes, 60)
+                assert(
+                    lastInterval() == want * MINUTE,
+                    minutes .. " minutes became " .. tostring(lastInterval())
+                )
+            end
+            """,
+            monotonic=True,
+        )
+
+    def test_manual_refresh_works_immediately_and_settings_changes_reset(self) -> None:
+        self.run_service(
+            r"""
+            local MINUTE = 60000
+            complete(1, "running")
+            config.refresh_interval_minutes = 1
+            onConfigChanged()
+            complete(2, "running")
+            for _ = 1, 3 do
+                monotonicNow += 60
+                update()
+                launches[#launches].callback({ exitCode = 22, stdout = "", stderr = "x", timedOut = false })
+            end
+            assert(lastInterval() == 8 * MINUTE)
+
+            -- Refresh is not delayed by the backoff, only by the 30 s cooldown.
+            local before = #launches
+            monotonicNow += 31
+            onIpc("refresh")
+            assert(#launches == before + 1, "Refresh was held back by the backoff")
+            assert(string.find(launches[#launches].command, "--force-refresh", 1, true))
+            -- Only automatic polls count: its failure changes nothing.
+            launches[#launches].callback({ exitCode = 22, stdout = "", stderr = "x", timedOut = false })
+            assert(lastInterval() == 8 * MINUTE, "a failed Refresh counted: " .. tostring(lastInterval()))
+
+            -- Nor does any other forced poll: the IPC force-refresh ...
+            monotonicNow += 31
+            onIpc("force-refresh")
+            launches[#launches].callback({ exitCode = 124, stdout = "", stderr = "", timedOut = true })
+            assert(lastInterval() == 8 * MINUTE, "a failed force-refresh counted")
+
+            -- ... and every automatic failure still does.
+            monotonicNow += 60
+            update()
+            launches[#launches].callback({ exitCode = 22, stdout = "", stderr = "x", timedOut = false })
+            assert(lastInterval() == 16 * MINUTE)
+
+            -- Changing a setting starts over. The count is still 16 minutes'
+            -- worth here: no success has come in between to reset it.
+            monotonicNow += 31
+            onConfigChanged()
+            assert(lastInterval() == MINUTE, "settings change kept the backoff")
+            """,
+            monotonic=True,
+        )
+
+    def test_a_settings_change_returns_a_backed_off_poll_to_the_interval(self) -> None:
+        """With no success in between, so only the settings change can reset it."""
+        self.run_service(
+            r"""
+            local MINUTE = 60000
+            for _, minutes in ipairs({ 1, 30 }) do
+                config.refresh_interval_minutes = minutes
+                onConfigChanged()
+                -- Let the polls the change started finish (a success each).
+                while inFlight do
+                    complete(#launches, "running")
+                end
+                for _ = 1, 3 do
+                    monotonicNow += 60
+                    update()
+                    launches[#launches].callback({ exitCode = 22, stdout = "", stderr = "x", timedOut = false })
+                end
+                local backedOff = math.min(minutes * 8, 60)
+                assert(
+                    lastInterval() == backedOff * MINUTE,
+                    minutes .. " minutes backed off to " .. tostring(lastInterval())
+                )
+                onConfigChanged()
+                assert(
+                    lastInterval() == minutes * MINUTE,
+                    minutes .. " minutes kept the backoff after a settings change: "
+                        .. tostring(lastInterval())
+                )
+            end
+            """,
+            monotonic=True,
+        )
+
+    def test_a_successful_refresh_resets_the_backoff(self) -> None:
+        self.run_service(
+            r"""
+            local MINUTE = 60000
+            complete(1, "running")
+            config.refresh_interval_minutes = 1
+            onConfigChanged()
+            complete(2, "running")
+            for _ = 1, 3 do
+                monotonicNow += 60
+                update()
+                launches[#launches].callback({ exitCode = 22, stdout = "", stderr = "x", timedOut = false })
+            end
+            assert(lastInterval() == 8 * MINUTE)
+            monotonicNow += 31
+            onIpc("refresh")
+            complete(#launches, "running")
+            assert(lastInterval() == MINUTE, "a successful Refresh did not reset: " .. tostring(lastInterval()))
+            """,
+            monotonic=True,
+        )
+
+    def test_a_busy_cache_lock_is_neither_a_failure_nor_a_success(self) -> None:
+        self.run_service(
+            r"""
+            local MINUTE = 60000
+            complete(1, "running")
+            config.refresh_interval_minutes = 1
+            onConfigChanged()
+            complete(2, "running")
+            for _ = 1, 2 do
+                monotonicNow += 60
+                update()
+                launches[#launches].callback({ exitCode = 22, stdout = "", stderr = "x", timedOut = false })
+            end
+            assert(lastInterval() == 4 * MINUTE)
+            local sent = #intervals
+
+            -- Another session is fetching: warm cache (stale) and cold (error).
+            for _, answer in ipairs({ "busy_stale", "busy_error", "busy_stale" }) do
+                monotonicNow += 60
+                update()
+                complete(#launches, answer)
+            end
+            assert(lastInterval() == 4 * MINUTE, "busy answer changed the wait: " .. tostring(lastInterval()))
+            assert(#intervals == sent, "busy answer re-armed the timer")
+
+            -- It counts for nothing the other way either: no reset.
+            monotonicNow += 60
+            update()
+            launches[#launches].callback({ exitCode = 22, stdout = "", stderr = "x", timedOut = false })
+            assert(lastInterval() == 8 * MINUTE)
+
+            -- A real stale answer (Hydra unreachable) still counts.
+            monotonicNow += 60
+            update()
+            complete(#launches, "stale")
+            assert(lastInterval() == 16 * MINUTE)
+            """,
+            monotonic=True,
+        )
+
+    def test_a_fresh_cached_answer_under_a_busy_lock_is_a_success(self) -> None:
+        """The helper serves a cache under a minute old as an ordinary result."""
+        self.run_service(
+            r"""
+            local MINUTE = 60000
+            complete(1, "running")
+            config.refresh_interval_minutes = 1
+            onConfigChanged()
+            complete(2, "running")
+            for _ = 1, 2 do
+                monotonicNow += 60
+                update()
+                launches[#launches].callback({ exitCode = 22, stdout = "", stderr = "x", timedOut = false })
+            end
+            assert(lastInterval() == 4 * MINUTE)
+            -- The answer for a busy lock with a fresh cache is not marked
+            -- refresh_in_progress (see the helper test): it is a success.
+            monotonicNow += 60
+            update()
+            complete(#launches, "running")
+            assert(lastInterval() == MINUTE, "a fresh cached answer did not reset: " .. tostring(lastInterval()))
+            """,
+            monotonic=True,
+        )
+
+    def test_a_command_that_never_started_counts_as_a_failure(self) -> None:
+        self.run_service(
+            r"""
+            local MINUTE = 60000
+            complete(1, "running")
+            config.refresh_interval_minutes = 1
+            onConfigChanged()
+            complete(2, "running")
+            runAsyncResult = false
+            local before = #launches
+            monotonicNow += 60
+            update()
+            assert(#launches == before + 1, "automatic poll was not attempted")
+            assert(lastInterval() == 2 * MINUTE, "refused start did not count: " .. tostring(lastInterval()))
+            -- It is not stuck "in flight": the next poll tries again.
+            monotonicNow += 120
+            update()
+            assert(#launches == before + 2, "a refused start left the service in flight")
+            assert(lastInterval() == 4 * MINUTE)
+            -- A forced poll refused to start does not count.
+            monotonicNow += 31
+            onIpc("refresh")
+            assert(#launches == before + 3)
+            assert(lastInterval() == 4 * MINUTE)
+            """,
+            monotonic=True,
+        )
+
+
+class ServiceQueueTests(ServiceHarness):
+    """A Refresh that arrives while a poll runs waits for it; it is not dropped."""
+
+    FAIL = 'callback({ exitCode = 22, stdout = "", stderr = "x", timedOut = false })'
+
+    def test_refresh_during_a_poll_runs_once_when_it_ends(self) -> None:
+        self.run_service(
+            r"""
+            -- The startup poll is still running when Refresh is pressed, 31 s
+            -- in (a click inside the first 30 s is refused by the cooldown).
+            assert(#launches == 1 and inFlight)
+            monotonicNow += 31
+            onIpc("refresh")
+            assert(#launches == 1, "a second poll started while one was running")
+            complete(1, "running")
+            assert(#launches == 2, "the Refresh was dropped")
+            assert(string.find(launches[2].command, "--force-refresh", 1, true), "it must bypass the TTLs")
+            complete(2, "running")
+            assert(#launches == 2, "one Refresh ran twice")
+
+            -- The click cooldown still holds for clicks after the queued poll.
+            onIpc("refresh")
+            assert(#launches == 2, "the cooldown no longer holds")
+
+            -- During a scheduled poll, a burst of Refresh and force-refresh
+            -- events (duplicate placements) is one more poll, not one each.
+            monotonicNow += 60
+            update()
+            assert(#launches == 3 and not string.find(launches[3].command, "--force-refresh", 1, true))
+            monotonicNow += 31
+            onIpc("refresh")
+            onIpc("refresh")
+            onIpc("force-refresh")
+            onIpc("refresh")
+            assert(#launches == 3)
+            complete(3, "running")
+            assert(#launches == 4, "the burst was dropped or doubled")
+            assert(string.find(launches[4].command, "--force-refresh", 1, true))
+            complete(4, "running")
+            assert(#launches == 4)
+            """,
+            monotonic=True,
+        )
+
+    def test_a_refresh_after_a_channel_change_is_not_satisfied_by_the_old_forced_poll(self) -> None:
+        """A forced poll for the old channel can't stand in for a Refresh of the new one."""
+        self.run_service(
+            r"""
+            complete(1, "running")
+            monotonicNow += 31
+            onIpc("refresh")                      -- A: a forced poll of the old channel
+            assert(#launches == 2 and activeForceNetwork)
+            assert(string.find(launches[2].command, "'nixos-unstable'", 1, true))
+
+            config.channel_preset = "nixpkgs-unstable"
+            onConfigChanged()
+            monotonicNow += 31                    -- A is still running, past the cooldown
+            onIpc("refresh")                      -- B: Refresh the new channel
+            assert(#launches == 2, "B's poll overlapped A's")
+
+            complete(2, "running")
+            assert(#launches == 3, "the poll for the new settings did not start")
+            assert(string.find(launches[3].command, "'nixpkgs-unstable'", 1, true))
+            assert(
+                string.find(launches[3].command, "--force-refresh", 1, true),
+                "B's Refresh was absorbed by A's forced poll of the old channel"
+            )
+            complete(3, "running")
+            assert(#launches == 3, "one queued Refresh ran twice")
+
+            -- Control: with the settings unchanged, the running forced poll
+            -- does satisfy another Refresh.
+            monotonicNow += 31
+            onIpc("refresh")
+            assert(#launches == 4 and activeForceNetwork)
+            monotonicNow += 31
+            onIpc("refresh")
+            complete(4, "running")
+            assert(#launches == 4, "a same-settings Refresh ran again")
+            """,
+            monotonic=True,
+        )
+
+    def test_a_refresh_inside_the_click_cooldown_is_not_queued(self) -> None:
+        """The cooldown runs from the start of the running poll, queued or not."""
+        self.run_service(
+            r"""
+            complete(1, "running")
+            monotonicNow += 60
+            update()                              -- a scheduled poll starts at t
+            assert(#launches == 2)
+            monotonicNow += 1
+            onIpc("refresh")                      -- 1 s in: refused, as when idle
+            complete(2, "running")
+            assert(#launches == 2, "a click inside the cooldown ran a forced poll")
+
+            -- force-refresh bypasses the cooldown, as it does when idle.
+            monotonicNow += 60
+            update()
+            monotonicNow += 1
+            onIpc("force-refresh")
+            complete(3, "running")
+            assert(#launches == 4 and string.find(launches[4].command, "--force-refresh", 1, true))
+            complete(4, "running")
+
+            -- 31 s into a running poll the cooldown is over: queued.
+            monotonicNow += 60
+            update()
+            monotonicNow += 31
+            onIpc("refresh")
+            complete(5, "running")
+            assert(#launches == 6, "a click after the cooldown was dropped")
+            """,
+            monotonic=True,
+        )
+
+    def test_refresh_during_a_refresh_is_satisfied_by_it(self) -> None:
+        self.run_service(
+            r"""
+            complete(1, "running")
+            monotonicNow += 31
+            onIpc("refresh")
+            assert(#launches == 2 and activeForceNetwork)
+            onIpc("refresh")
+            onIpc("force-refresh")
+            complete(2, "running")
+            assert(#launches == 2, "a Refresh that the running Refresh already covers ran again")
+            """,
+            monotonic=True,
+        )
+
+    def test_a_waiting_refresh_survives_a_settings_change_mid_poll(self) -> None:
+        self.run_service(
+            r"""
+            complete(1, "running")
+            monotonicNow += 60
+            update()
+            assert(#launches == 2)
+            monotonicNow += 31
+            onIpc("refresh")
+            config.close_threshold = 80
+            onConfigChanged()
+            complete(2, "running")
+            assert(#launches == 3, "the poll was not repeated")
+            assert(string.find(launches[3].command, "--force-refresh", 1, true), "the Refresh was lost")
+            assert(string.find(launches[3].command, "80", 1, true), "the new settings were not used")
+            """,
+            monotonic=True,
+        )
+
+    def test_a_failed_queued_refresh_does_not_count_toward_the_backoff(self) -> None:
+        self.run_service(
+            rf"""
+            complete(1, "running")
+            config.refresh_interval_minutes = 1
+            onConfigChanged()
+            complete(2, "running")
+            monotonicNow += 60
+            update()
+            monotonicNow += 31
+            onIpc("refresh")
+            local sent = #intervals
+            launches[3].{self.FAIL}   -- the scheduled poll: counts
+            assert(lastInterval() == 2 * 60000)
+            assert(#launches == 4)
+            sent = #intervals
+            launches[4].{self.FAIL}   -- the queued Refresh: does not
+            assert(#intervals == sent, "a failed queued poll counted")
+            assert(lastInterval() == 2 * 60000)
+            """,
+            monotonic=True,
+        )
+
+
+class ServiceDependencyTests(ServiceHarness):
+    """The mock host's commandExists always says yes; here it does not."""
+
+    def test_commands_the_plugin_does_not_declare_are_not_required(self) -> None:
+        self.run_service(
+            r"""
+            complete(1, "running")
+            -- A system without tr (or with no browser opener) still polls.
+            noctalia.commandExists = function(command)
+                return command ~= "tr" and command ~= "xdg-open"
+            end
+            monotonicNow += 60
+            update()
+            assert(#launches == 2, "a missing undeclared command stopped the poll")
+            """,
+            monotonic=True,
+        )
+
+    def test_a_missing_declared_command_is_reported_and_is_not_a_failed_poll(self) -> None:
+        self.run_service(
+            r"""
+            local MINUTE = 60000
+            complete(1, "running")
+            config.refresh_interval_minutes = 1
+            onConfigChanged()
+            complete(2, "running")
+            local sent = #intervals
+            noctalia.commandExists = function(command) return command ~= "curl" end
+            monotonicNow += 60
+            update()
+            assert(#launches == 2, "a poll started without curl")
+            local status = stateValues["hydra_status"]
+            -- With a last good result on hand the error shows as a stale one.
+            assert(status.state == "stale" or status.state == "error", tostring(status.state))
+            assert(
+                string.find(tostring(status.error), "widget.missing_dependency", 1, true),
+                "the missing command was not reported: " .. tostring(status.error)
+            )
+            assert(#intervals == sent, "a missing command counted toward the backoff")
+            """,
+            monotonic=True,
+        )
+
+
+class ServiceBackoffCountingTests(ServiceHarness):
+    """Which polls count: only the ones the host's timer starts (update())."""
+
+    FAIL = ServiceQueueTests.FAIL
+
+    def test_the_startup_poll_never_counts(self) -> None:
+        self.run_service(
+            rf"""
+            local sent = #intervals
+            assert(#launches == 1)
+            launches[1].{self.FAIL}
+            assert(#intervals == sent, "a failed startup poll counted")
+            -- The first failed timer poll is the first to count.
+            monotonicNow += 60
+            update()
+            launches[2].{self.FAIL}
+            assert(#intervals == sent + 1, "a failed timer poll did not count")
+            """,
+            monotonic=True,
+        )
+
+    def test_the_poll_a_settings_change_starts_never_counts(self) -> None:
+        self.run_service(
+            rf"""
+            complete(1, "running")
+            config.refresh_interval_minutes = 1
+            onConfigChanged()
+            assert(#launches == 2)
+            local sent = #intervals
+            launches[2].{self.FAIL}
+            assert(#intervals == sent, "a failed settings-change poll counted")
+            assert(lastInterval() == 60000)
+
+            -- Nor does the re-run of a poll a settings change interrupted.
+            monotonicNow += 60
+            update()
+            onConfigChanged()
+            sent = #intervals
+            launches[3].{self.FAIL}
+            assert(#launches == 4, "the interrupted poll was not re-run")
+            assert(#intervals == sent)
+            launches[4].{self.FAIL}
+            assert(#intervals == sent, "a failed re-run counted")
+            """,
+            monotonic=True,
+        )
 
 
 class ServiceTranslationTests(LuauHarness):

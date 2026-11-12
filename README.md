@@ -14,8 +14,8 @@ catalogs; add it as a custom Git source using one of the methods below.
 
 | Plugin | Version | Status |
 | --- | --- | --- |
-| `goober/hydra-update-examiner` | `0.4.2` | API 15 minimum, streamlined v5 settings |
-| `goober/wall-in-one` | `0.3.0` | **Pre-alpha, in testing.** API 32 minimum (hosts at API 17–31 get `0.1.3`); launcher and thin client for the [Wall-in-One](https://github.com/Go08er/wall-in-one) app, which is also pre-alpha |
+| `goober/hydra-update-examiner` | `0.4.3` | API 15 minimum, streamlined v5 settings |
+| `goober/wall-in-one` | `0.3.1` | **Pre-alpha, in testing.** API 32 minimum (hosts at API 17–31 get `0.1.3`); launcher and thin client for the [Wall-in-One](https://github.com/Go08er/wall-in-one) app, which is also pre-alpha |
 
 ## Repository layout
 
@@ -153,6 +153,25 @@ noctalia msg plugins source remove goober-v5
 Removing a source through Noctalia also removes its managed checkout. It does
 not delete an independently cloned development checkout.
 
+### After an in-place update
+
+An update that Noctalia applies while it runs (the refresh control, `plugins
+update`, or `plugins.auto_update = "all"`) replaces the plugin's directory, but
+Noctalia keeps each already running background service on its old code. The
+manifest, translations, helper scripts, widget and panel are new at once; the
+service stays old until **Noctalia is restarted, or the plugin is disabled and
+enabled again**. Do that after every update.
+
+Until then, for Hydra Update Examiner 0.4.3 the old service does not pass the
+parent-process watch to the helper, has no failure backoff and drops a Refresh
+pressed during a poll; for the Wall-in-One companion 0.3.1 the plain **Open
+Wall-in-One** link still opens the app's Store instead of its Library.
+
+Going back to an older release in place without that restart is worse: a
+running 0.4.3 Hydra service passes `--parent-pid` to a restored 0.4.2 helper,
+which prints nothing, so every check fails with "invalid JSON" until the
+restart.
+
 ## Local development
 
 Contributors can clone the repository and point a Noctalia v5 path source at
@@ -174,7 +193,7 @@ disable the Git source while developing if you want to avoid that ambiguity.
 
 ### Wall-in-One boundary
 
-Wall-in-One `0.3.0` is a thin client. Every wallpaper capability — library
+Wall-in-One `0.3.1` is a thin client. Every wallpaper capability — library
 scanning, still/video pairing, playlists, providers, palette generation, and
 the video renderer — belongs to the standalone
 [Wall-in-One](https://github.com/Go08er/wall-in-one) GTK4 application. The

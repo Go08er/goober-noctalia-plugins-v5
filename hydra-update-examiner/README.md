@@ -99,6 +99,15 @@ Refresh the Git source with the Settings source refresh control or:
 noctalia msg plugins update goober-v5
 ```
 
+After an update, restart Noctalia (or disable and enable the plugin) so the new
+service code runs. Noctalia replaces the plugin's files in place but keeps the
+running service on its old code; the helper, translations, widget and panel are
+new at once. Until the restart, 0.4.3's parent-process watch, failure backoff
+and queued Refresh are not active. Going back to 0.4.2 in place without a
+restart is worse: the still-running 0.4.3 service passes an option the 0.4.2
+helper cannot handle, so every check fails with "invalid JSON" until you
+restart.
+
 To stop using HUE, disable just this plugin:
 
 ```bash
@@ -126,7 +135,14 @@ the source root containing `catalog.toml`.
 
 ## Controls and IPC
 
-- Left click: refresh, subject to a 30-second cooldown.
+- Left click: refresh, subject to a 30-second cooldown. A Refresh pressed while
+  a poll is already running (and more than 30 seconds into it) is not dropped:
+  it runs once, bypassing the caches, when that poll ends. Two exceptions: a
+  click inside the cooldown is refused, as it would be when idle, and a click
+  while the running poll is itself a Refresh with the same settings is covered
+  by it and does not start another. After a settings change (another channel,
+  say), the running Refresh is for the old settings, so the click is kept and
+  the poll for the new settings bypasses the caches too.
 - Right click: open the native actions panel, with Refresh, Open Hydra, Polling
   settings, and Documentation commands.
 - Middle click: use Noctalia's built-in binding to open this placement's widget
@@ -168,7 +184,7 @@ service:
 | --- | --- | --- | --- |
 | `channel_preset` | `select` | `nixos-unstable` | Selects a supported NixOS or Nixpkgs channel, or exposes `custom_channel`. |
 | `custom_channel` | `string` | empty | Exact supported channel name used only when `channel_preset` is `custom`; this is not an arbitrary Hydra URL. |
-| `refresh_interval_minutes` | `int` | `60` | Poll interval in minutes, from 1 through 1440. |
+| `refresh_interval_minutes` | `int` | `60` | Poll interval in minutes, from 1 through 1440. An interval under an hour doubles while checks keep failing, up to an hour (see [Network behavior and limitations](#network-behavior-and-limitations)); at 60 minutes or more the wait never grows. A settings change or a successful Refresh returns to this interval. |
 | `close_threshold` | `int` | `90` | Readiness percentage, from 1 through 100, at which the close state begins. |
 
 ### Widget appearance and glyph picker
@@ -260,7 +276,6 @@ on `PATH`:
 - `awk`
 - `sed`
 - `head`
-- `tr`
 - `date`
 - `cat`
 - `flock`
@@ -270,7 +285,7 @@ on `PATH`:
 - `timeout`
 - `xdg-open` for the panel's Open Hydra action
 
-On typical Linux systems, `head`, `tr`, `date`, `cat`, `mkdir`, `mv`,
+On typical Linux systems, `head`, `date`, `cat`, `mkdir`, `mv`,
 and `rm` are supplied by GNU coreutils. The `flock` command is supplied by
 util-linux.
 
@@ -300,19 +315,45 @@ The backend makes read-only public requests to `channels.nixos.org`,
 list for candidate identity; Hydra's JSON eval list embeds millions of build
 IDs and is not suitable for a 55-second widget backend. The eval page supplies
 the grouped counts and revision in one response. Public services receive normal
-connection metadata such as IP address and user agent.
+connection metadata such as IP address and user agent. Every request's
+User-Agent names the plugin and the repository URL:
+`hydra-update-examiner/<version> (+https://github.com/Go08er/goober-noctalia-plugins-v5)`.
+The version is read from the `plugin.toml` beside `scripts/` (the helper
+follows a symbolic link to itself to find it). If that file cannot be read, or
+its version line is not exactly `version = "x.y.z"`, the version is left out
+rather than guessed: `hydra-update-examiner (+https://github.com/...)`. There is
+no setting to turn the header off. It is fixed text plus that version and
+carries no user data, but it goes to every host the helper contacts, redirect
+targets included, so those operators can see the plugin, its version and the
+author's repository.
 
 There is a single in-process polling service and a click cooldown, measured on
 a monotonic clock so that setting the clock back cannot extend it. A bounded,
 single-entry cache and cross-process `flock` prevent overlapping helper
 invocations from stampeding Hydra; each invocation reads the cache only while
 holding the lock. The helper stops itself after 50 seconds, or sooner if the
-service that started it exits. Its requests stay in its process group, so the
-service's 55-second timeout also ends any request in flight. Noctalia cannot
-cancel a running command when a plugin unloads, so these limits end it instead.
+Noctalia process that started it exits or dies. Disabling, reloading or
+unloading the plugin does not stop it; it ends at its 50-second deadline. Its
+requests stay in its process group, so the service's 55-second timeout also ends
+any request in flight. Noctalia cannot cancel a running command when a plugin
+unloads, so these limits end it instead.
 Temporary Hydra outages keep the last known result visible with a stale age
 when a cached result exists, or produce an error before the first successful
 observation.
+While polls keep failing, the automatic poll interval doubles with each
+consecutive failure, up to one hour and never below the configured interval.
+Only polls that Noctalia's timer starts count. These do not count when they
+fail: the poll at startup, the poll a settings change starts (or re-runs), a
+poll that was waiting for another to finish, and anything started by Refresh.
+So after starting without a network, the first failed timer poll is the first
+to count. When another session holds the cache lock (it is fetching), the
+helper answers from the cache. If the cache is younger than a minute that is an
+ordinary fresh result, so it counts as a success: another session has just
+fetched successfully. If the cache is older, or there is none, the answer is
+"Another refresh is already in progress" (stale or error), which says nothing
+about Hydra and counts as neither a failure nor a success. A poll of any kind
+that succeeds, or a settings change, returns the interval to the configured
+one. Refresh itself is never delayed by this.
 
 Requests and redirects are restricted to HTTPS, with a five-second connection
 timeout and a 16 MiB response ceiling. Oversized or malformed responses,

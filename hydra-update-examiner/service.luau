@@ -12,10 +12,23 @@ local STATUS_PROTOCOL = 2
 local MINIMUM_REFRESH_SECONDS = 30
 -- Noctalia cannot cancel runAsync work when the plugin unloads; it only kills
 -- the command's process group when the 60-second callback timeout expires.
--- The helper therefore stops itself after 50 seconds (and when its parent
--- exits), keeps every request in this process group, and GNU timeout signals
--- the whole group with TERM at 55 seconds and KILL 3 seconds later.
+-- The helper therefore stops itself after 50 seconds. It also stops when
+-- Noctalia itself exits or dies: it is told our PID, because its own parent
+-- is the timeout wrapper, which outlives us. Disabling, reloading or
+-- unloading the plugin leaves a running helper to its 50-second deadline.
+-- Every request stays in this process group, and GNU timeout signals the
+-- whole group with TERM at 55 seconds and KILL 3 seconds later.
 local HELPER_DEADLINE_SECONDS = 50
+-- Backoff for the automatic poll: each consecutive failed poll doubles the
+-- wait, up to one hour, and never below the configured interval (an interval
+-- already longer than an hour is left alone). A success returns to the
+-- configured interval. Only polls the host's timer starts (update()) count.
+-- The startup poll, the poll a settings change starts (and the re-run of one
+-- it interrupted), a queued poll and anything started by Refresh or
+-- force-refresh are forced polls: their failures change nothing, though a
+-- success of any poll resets. Refresh and settings changes are not delayed.
+local MAX_BACKOFF_SECONDS = 3600
+local MAX_COUNTED_FAILURES = 16
 local REQUIRED_COMMANDS = {
     "bash",
     "curl",
@@ -25,7 +38,6 @@ local REQUIRED_COMMANDS = {
     "awk",
     "sed",
     "head",
-    "tr",
     "date",
     "cat",
     "flock",
@@ -38,6 +50,8 @@ local SUCCESS_STATES = { running = true, close = true, stalled = true, launched 
 
 local inFlight = false
 local activeForceNetwork = false
+-- The configGeneration the running poll was started with.
+local activeGeneration = 0
 local pendingRefresh = false
 local pendingForceNetwork = false
 local configGeneration = 0
@@ -47,6 +61,7 @@ local sequence = 0
 local lastStatus = nil
 local lastGoodStatus = nil
 local activeConfigKey = ""
+local consecutiveFailures = 0
 local refresh
 
 -- A widget can load concurrently with this service. Clear the process-lifetime
@@ -210,7 +225,27 @@ end
 local function applyRefreshInterval()
     local minutes = tonumber(cfg("refresh_interval_minutes")) or 60
     minutes = math.max(1, math.min(1440, minutes))
-    noctalia.setUpdateInterval(minutes * 60 * 1000)
+    local seconds = minutes * 60
+    local backedOff = math.min(seconds * 2 ^ consecutiveFailures, MAX_BACKOFF_SECONDS)
+    noctalia.setUpdateInterval(math.max(seconds, backedOff) * 1000)
+end
+
+-- Record how a poll ended. Only a change in the failure count touches the
+-- host's timer.
+--
+-- Only automatic polls count toward the backoff when they fail: those the
+-- host's timer starts. Every forced poll (startup, settings change, queued,
+-- Refresh, IPC) that fails changes nothing, but one that succeeds still
+-- returns to the configured interval.
+local function recordPollOutcome(succeeded, automatic)
+    if not succeeded and not automatic then
+        return
+    end
+    local failures = if succeeded then 0 else math.min(consecutiveFailures + 1, MAX_COUNTED_FAILURES)
+    if failures ~= consecutiveFailures then
+        consecutiveFailures = failures
+        applyRefreshInterval()
+    end
 end
 
 local function selectedChannel()
@@ -429,10 +464,23 @@ end
 
 refresh = function(force, forceNetwork)
     if inFlight then
-        if force then
-            -- Duplicate widget placements can emit the same IPC command in a
-            -- burst. One already-forced fetch satisfies all of them.
-            if forceNetwork and activeForceNetwork then
+        if force or forceNetwork then
+            -- A Refresh (forceNetwork) or forced poll that arrives while a
+            -- poll runs waits for it and then runs once, like the poll a
+            -- settings change queues; it is not dropped. Duplicate widget
+            -- placements can emit the same IPC command in a burst. One
+            -- already-forced fetch satisfies all of them, but only for the
+            -- settings it was started with: after a channel change the
+            -- running fetch is for the old channel, so the Refresh is queued
+            -- and the rerun for the new settings bypasses the cache too.
+            if forceNetwork and activeForceNetwork and activeGeneration == configGeneration then
+                return
+            end
+            -- A Refresh click keeps the click cooldown, measured from the
+            -- running poll's start like any other click: inside it the click
+            -- is refused, not queued. (force-refresh and a settings change
+            -- are force = true and bypass it, as they do when idle.)
+            if not force and cooldownActive() then
                 return
             end
             pendingRefresh = true
@@ -485,6 +533,9 @@ refresh = function(force, forceNetwork)
         shellQuote(channel),
         "--close-threshold",
         shellQuote(tostring(threshold)),
+        -- The shell expands this to the process that ran it: the host.
+        "--parent-pid",
+        '"$PPID"',
     }
     if forceNetwork then
         table.insert(commandParts, "--force-refresh")
@@ -496,6 +547,8 @@ refresh = function(force, forceNetwork)
     lastStartedMonotonic = monotonicSeconds()
     lastStartedWall = nowSeconds()
     local generation = configGeneration
+    activeGeneration = generation
+    local automatic = not force and not forceNetwork
     publishLoading()
 
     -- The host accepts a third callback timeout (clamped to 60s). The helper's
@@ -505,25 +558,31 @@ refresh = function(force, forceNetwork)
         activeForceNetwork = false
 
         if generation ~= configGeneration then
+            -- The settings changed under this poll: run again with the new
+            -- ones, keeping a Refresh that was waiting for it.
+            local waitingForceNetwork = pendingForceNetwork
             pendingRefresh = false
             pendingForceNetwork = false
-            refresh(true, false)
+            refresh(true, waitingForceNetwork)
             return
         end
 
         if result.timedOut or result.exitCode == 124 then
+            recordPollOutcome(false, automatic)
             publishError(noctalia.tr("widget.command_timed_out"))
             runPendingRefresh()
             return
         end
 
         if result.stdoutTruncated or result.stderrTruncated then
+            recordPollOutcome(false, automatic)
             publishError(noctalia.tr("widget.output_truncated"))
             runPendingRefresh()
             return
         end
 
         if result.exitCode ~= 0 then
+            recordPollOutcome(false, automatic)
             local stderr = noctalia.string.trim(tostring(result.stderr or ""))
             if #stderr > 1000 then
                 stderr = stderr:sub(1, 1000) .. "..."
@@ -536,6 +595,7 @@ refresh = function(force, forceNetwork)
         local raw = noctalia.string.trim(tostring(result.stdout or ""))
         local data, decodeError = noctalia.json.decode(raw)
         if type(data) ~= "table" then
+            recordPollOutcome(false, automatic)
             local detail = noctalia.tr("widget.invalid_json")
             if decodeError ~= nil and tostring(decodeError) ~= "" then
                 detail = detail .. " " .. tostring(decodeError)
@@ -546,6 +606,20 @@ refresh = function(force, forceNetwork)
         end
 
         local status = normalizeResult(data)
+        -- A stale or error result means Hydra could not be reached, except
+        -- refresh_in_progress: another session holds the cache lock and is
+        -- fetching, which says nothing about Hydra, so it counts for nothing.
+        -- With the lock held but a cache under a minute old, the helper
+        -- instead returns an ordinary fresh result. That is a success here,
+        -- on purpose: the other session has just fetched successfully.
+        if SUCCESS_STATES[status.state] then
+            recordPollOutcome(true, automatic)
+        elseif
+            (status.state == "stale" or status.state == "error")
+            and tostring(data.error or "") ~= "refresh_in_progress"
+        then
+            recordPollOutcome(false, automatic)
+        end
         if status.state == "error" and lastGoodStatus ~= nil then
             publishError(status.tooltip)
         else
@@ -576,6 +650,7 @@ refresh = function(force, forceNetwork)
     if not launched then
         inFlight = false
         activeForceNetwork = false
+        recordPollOutcome(false, automatic)
         publishError(noctalia.tr("widget.command_failed"))
     end
 end
@@ -610,6 +685,7 @@ end
 
 function onConfigChanged()
     configGeneration = configGeneration + 1
+    consecutiveFailures = 0
     applyRefreshInterval()
     local nextConfigKey = resultConfigKey()
     if nextConfigKey ~= activeConfigKey then
