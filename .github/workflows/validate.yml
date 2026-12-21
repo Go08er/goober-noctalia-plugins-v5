@@ -29,8 +29,8 @@ jobs:
 
       - name: Install pinned Luau runtime
         env:
-          LUAU_VERSION: "0.738"
-          LUAU_UBUNTU_SHA256: "e967efb6c2a74e691637a82b0fd54de9ae43a2ec9f7be895eee51c1efb84363a"
+          LUAU_VERSION: "0.751"
+          LUAU_UBUNTU_SHA256: "5078ded062b0fbc9a9250974b4bcaa6cd10886c24ca4cefa75ef6ab6bd4af1e9"
         run: |
           curl --fail --location --silent --show-error \
             "https://github.com/luau-lang/luau/releases/download/${LUAU_VERSION}/luau-ubuntu.zip" \
