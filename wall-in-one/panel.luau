@@ -11,8 +11,11 @@ local COMMAND_KEY = "wall_in_one_command"
 local THUMB_WIDTH = 76
 local THUMB_HEIGHT = 43
 local COVER_SIZE = 30
-local CARD_FILL = "surface_variant/0.35"
-local BANNER_FILL = "surface_variant/0.55"
+-- Newer hosts call this colour surface_container and may drop the old name;
+-- Noctalia 5.2 knows only the old one. ui.segmented tells them apart.
+local CONTAINER = if ui.segmented then "surface_container" else "surface_variant"
+local CARD_FILL = CONTAINER .. "/0.35"
+local BANNER_FILL = CONTAINER .. "/0.55"
 
 -- Pages every supported app accepts with `ctl open`. A newer app may list
 -- deeper pages in status `open_pages`; each link names its fallback.
@@ -893,7 +896,7 @@ local function playlistRows()
             align = "center",
             paddingH = 4,
             radius = 8,
-            fill = if #onScreen > 0 then "primary/0.12" else "surface_variant/0",
+            fill = if #onScreen > 0 then "primary/0.12" else CONTAINER .. "/0",
             tooltip = if #onScreen > 0
                 then noctalia.tr("panel.tip.on_screen", { count = count, displays = table.concat(onScreen, ", ") })
                 else count,
