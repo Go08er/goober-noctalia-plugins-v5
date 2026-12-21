@@ -1,7 +1,7 @@
 # Noctalia v5 VM tests
 
 These tests boot disposable NixOS QEMU guests against pinned Noctalia tag
-`v5.2.0`. They never launch
+`v5.8.0`. They never launch
 Noctalia in the host Wayland session or read or write the host Noctalia
 configuration.
 
