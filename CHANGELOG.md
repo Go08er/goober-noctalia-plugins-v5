@@ -6,21 +6,45 @@ All notable staging changes will be recorded here.
 
 ### Hydra Update Examiner 0.5.0
 
+- A new panel answers "can I update yet?" in its title: *Up to date*,
+  *15 blockers to go*, *Blockers passed*, *Update ready*, *A blocker failed* or
+  *Can't reach Hydra*. Two bars show the **Blocking** builds (the channel can't
+  move before all of them pass) and the **Non-blocking** ones.
+- *Update ready* appears only when the channel is newer than the newest
+  installed NixOS version, read from
+  `/nix/var/nix/profiles/system/nixos-version`. It is right after a rebuild
+  without a restart too.
+- **Update**, **Clean** and **Optimize** buttons run your own commands (new
+  settings `update_command`, `clean_command`, `optimize_command`). A terminal
+  shows the command and runs it only after Enter, then keeps the result until
+  Enter. A second click while it is open starts nothing. Without an update
+  command, Update opens the settings.
+- The bar widget shows a small bar and how many builds are left ("15",
+  "6.2k"), a download icon when an update is ready, a warning when a blocker
+  failed and a crossed-out cloud when Hydra can't be reached. Both left and
+  right click open the panel; left click used to check again.
+- New default colors (`primary`, and `error` when a blocker failed) and glyphs
+  (`download`, `alert-circle`, the other two empty). Values already set keep
+  working.
+- Removed: the readiness score, "Launched", "ERR", the Documentation button
+  and its command `noctalia msg plugin goober/hydra-update-examiner:actions all
+  documentation`. `refresh`, `force-refresh` and `open` stay.
 - Check Hydra from inside Noctalia. The bash helper is gone, and with it the
-  164 processes and about 0.45 seconds of CPU time of every full check. HUE no
-  longer needs `bash`, `curl`, `jq`, `perl`, `flock` or the other commands; only
-  `xdg-open` is left, for its links.
-- Read an evaluation's job counts from Hydra's 30 KB evaluation list instead of
-  its 750 KB page. A full check is four requests instead of five.
+  172 programs and about 0.4 seconds of processor time of every full check;
+  now none and about 0.01 seconds. HUE no longer needs `bash`, `curl`, `jq`,
+  `perl`, `flock` or the other commands; only `xdg-open` is left.
+- A full check is four requests and 212 KB instead of five and 962 KB: job
+  counts come from Hydra's 30 KB evaluation list instead of its 750 KB page.
 - Correct the pending count. HUE added every job that is new in an evaluation,
   finished or not. For evaluation 1833040 it said 299 pending; Hydra's own page
-  says 247. The progress and readiness percentages can change slightly for the
-  same reason.
-- Show the last answer at once after Noctalia restarts.
-- Keep what it knows in the plugin's data folder. The old
-  `~/.cache/hydra-update-examiner/` can be deleted.
+  says 247.
+- Show the last answer at once after Noctalia restarts. It is kept in the
+  plugin's data folder; the old `~/.cache/hydra-update-examiner/` can be
+  deleted.
 - Require plugin API 22 (`v5.0.0-beta.8`), for Luau modules. Older hosts keep
-  0.4.3.
+  0.4.3. Tested on 5.0.0-beta.8, 5.2.0 and 5.8.0.
+- After updating in place, restart Noctalia (or disable and enable the plugin).
+  Until then the old service looks for the helper and every check fails.
 
 ### Wall-in-One companion
 
