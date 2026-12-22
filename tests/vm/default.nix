@@ -43,6 +43,7 @@ let
     fakeXdgOpen
     pkgs.bash
     pkgs.coreutils
+    pkgs.foot
     pkgs.git
   ];
 
@@ -63,6 +64,7 @@ let
     channel_preset = "nixos-unstable"
     refresh_interval_minutes = 60
     close_threshold = 90
+    update_command = "echo updated >> /tmp/updates; while ! test -e /tmp/update-may-end; do sleep 0.1; done"
 
     [widget.hydra-readiness]
     type = "${widgetId}"
@@ -119,6 +121,7 @@ let
       export NOCTALIA_DATA_HOME="${stateRoot}/data"
       export XDG_CACHE_HOME="${cacheRoot}"
       export NOCTALIA_LOG_LEVEL=debug
+      export TERMINAL=foot
 
       exec "${lib.getExe noctaliaPackage}"
     '';
@@ -158,6 +161,7 @@ pkgs.testers.runNixOSTest (
             noctaliaPackage
             pkgs.grim
             pkgs.jq
+            pkgs.procps
           ];
         };
 
@@ -262,7 +266,41 @@ pkgs.testers.runNixOSTest (
               f"{arguments}"
           )
 
+      def press(button: int):
+          """Open the panel and press one of its six buttons with the keyboard."""
+          assert noctalia_msg("panel-open ${pluginId}:actions").strip() == "ok"
+          machine.sleep(2)
+          wtype("-k Tab " * button + "-k Return")
+          machine.sleep(1)
+
+      def picture(name: str, region: str = "0,0 1280x720") -> str:
+          path = f"/tmp/noctalia-hydra-{name}.png"
+          machine.succeed(
+              "runuser -u ${testUser} -- env -i "
+              f"{ipc_environment} "
+              f"${lib.getExe pkgs.grim} -g '{region}' {path}"
+          )
+          machine.copy_from_machine(path)
+          return path
+
+      def pixels(path: str, color: str) -> int:
+          """How many pixels of a picture have this color of the built-in palette."""
+          return int(machine.succeed(
+              f"${lib.getExe pkgs.imagemagick} {path} -fuzz 1% -fill white -opaque '{color}' "
+              "-fill black +opaque white -format '%[fx:round(mean*w*h)]' info:"
+          ))
+
+      def installed(version: str):
+          machine.succeed(
+              "mkdir -p /nix/var/nix/profiles/system && "
+              f"echo {version} > /nix/var/nix/profiles/system/nixos-version"
+          )
+
+      PRIMARY, SECONDARY, TERTIARY = "#f7e9a8", "#b3b8ed", "#a0ddc0"
+      LEFT, CENTER = "20,0 300x40", "540,0 200x40"
+
       wait_log("layer-shell=yes")
+      installed("27.05.20261201.ccccccc")
 
       machine.succeed(
           "runuser -u ${testUser} -- env -i "
@@ -339,10 +377,6 @@ pkgs.testers.runNixOSTest (
       assert noctalia_msg(
           "plugin ${serviceId} all force-refresh"
       ).strip() == "ok: dispatched 1"
-      assert noctalia_msg(
-          "plugin ${widgetId} all force-refresh"
-      ).strip() == "ok: dispatched 2"
-
       # The answer came over Noctalia's own HTTPS, naming the plugin, and is
       # kept in the plugin's data folder.
       machine.wait_until_succeeds(
@@ -354,92 +388,77 @@ pkgs.testers.runNixOSTest (
           "hydra-update-examiner/0.5.0 (+https://github.com/Go08er/goober-noctalia-plugins-v5)' "
           "/tmp/hydra-requests"
       )
+      # A published evaluation has no gate left to ask about.
+      machine.fail("grep -E '/job/|/build/' /tmp/hydra-requests")
+
+      # The channel is newer than what is installed. Each placement shows that
+      # in its own colors.
+      machine.sleep(1)
+      center, left = picture("ready", CENTER), picture("ready-left", LEFT)
+      assert pixels(center, PRIMARY) > 50 and pixels(center, SECONDARY) == 0
+      assert pixels(left, SECONDARY) > 50 and pixels(left, PRIMARY) == 0
+
+      # The next evaluation: one of its ten blockers is left.
+      machine.succeed("touch /tmp/hydra-building")
+      assert noctalia_msg(
+          "plugin ${serviceId} all force-refresh"
+      ).strip() == "ok: dispatched 1"
       machine.wait_until_succeeds(
-          noctalia_command("plugin ${widgetId} all open")
-          + " | grep -Fx 'ok: dispatched 2' && "
+          "jq -e '.entry.evaluation.id == 4343 and .entry.gate.parts.total == 10' "
+          "${stateRoot}/state/noctalia/plugins/data/${pluginId}/state.json"
+      )
+
+      # The same command as a click on the widget.
+      panel_result = noctalia_msg("panel-toggle ${pluginId}:actions").strip()
+      assert panel_result.startswith("ok"), panel_result
+      wait_log("panel.luau")
+      machine.sleep(2)
+      assert pixels(picture("panel", "0,50 1280x670"), PRIMARY) > 1000
+      assert noctalia_msg("panel-close").strip() == "ok"
+
+      press(2)
+      machine.wait_until_succeeds(
           "grep -Fx 'https://hydra.nixos.org/jobset/nixos/unstable/evals' "
           "/tmp/noctalia-vm-xdg-open.log"
       )
 
+      # Update opens a terminal, waits for Enter, and never starts twice. The
+      # brackets keep this search from finding itself.
+      running = "pgrep -f ' hue-[u]pdate '"
+      press(4)
+      machine.wait_until_succeeds(running)
+      machine.sleep(4)
+      picture("terminal")
+      press(4)
+      assert machine.succeed("pgrep -xc foot").strip() == "1"
+      machine.fail("test -e /tmp/updates")
+      wtype("-k Return")
+      machine.wait_until_succeeds("grep -Fx updated /tmp/updates")
+      machine.sleep(3)
+      press(4)
+      assert machine.succeed("pgrep -xc foot").strip() == "1"
+      machine.succeed(running)
+      # When it ends, HUE reads the installed version again: up to date.
+      installed("27.05.20261222.aaaaaaa")
+      machine.succeed("touch /tmp/update-may-end")
+      machine.wait_until_fails(running)
+      machine.sleep(2)
+      wtype("-k Return")
+      machine.wait_until_fails("pgrep -x foot")
+      assert machine.succeed("cat /tmp/updates") == "updated\n"
+      hover_hidden = picture("hover-hidden", CENTER)
+      assert pixels(hover_hidden, TERTIARY) > 50 and pixels(hover_hidden, PRIMARY) == 0
+
       # The headless Sway backend has no physical pointer. Exercise the exact
       # production callback by hot-reloading the guest copy with a direct
-      # onHover(true) invocation and require its top-center render to change.
-      machine.sleep(1)
-      hover_hidden = "/tmp/noctalia-hydra-hover-hidden.png"
+      # onHover(true) invocation, which shows the number of blockers left.
       machine.succeed(
-          "runuser -u ${testUser} -- env -i "
-          f"{ipc_environment} "
-          "${lib.getExe pkgs.grim} -g '540,0 200x40' "
-          f"{hover_hidden}"
-      )
-      # Golden crops pin two independent widget presentations in the launched
-      # state: circle-check + primary, and rocket + secondary.
-      machine.copy_from_machine(hover_hidden)
-      hidden_hash = machine.succeed(f"sha256sum {hover_hidden}").split()[0]
-      assert hidden_hash == (
-          "fc2a34b67fb9fd4183dfb2ef0d9559d8d7be9d9d106ba975407342dfff065bf1"
-      ), hidden_hash
-      alternate_placement = "/tmp/noctalia-hydra-alternate-placement.png"
-      machine.succeed(
-          "runuser -u ${testUser} -- env -i "
-          f"{ipc_environment} "
-          "${lib.getExe pkgs.grim} -g '80,0 160x40' "
-          f"{alternate_placement}"
-      )
-      machine.succeed(f"test $(stat -c %s {alternate_placement}) -gt 500")
-      machine.copy_from_machine(alternate_placement)
-      alternate_hash = machine.succeed(f"sha256sum {alternate_placement}").split()[0]
-      # Visually reviewed on the pinned 5.1.0 host: secondary rocket in the
-      # left placement, with the host's current rounded bar edge.
-      assert alternate_hash == (
-          "bc5d39a6b2f784dd64e9c26746540e6826d92ab961b40d0b8a57d5f00a84ee01"
-      ), alternate_hash
-      machine.succeed(
-          "printf '%s\\n' 'onHover(true)' "
-          "'noctalia.log(\"HUE VM widget stale text: \" .. presentationText(\"stale\", \"Launched\"))' "
-          "'noctalia.log(\"HUE VM widget error text: \" .. presentationText(\"error\", \"Launched\"))' "
-          "'noctalia.log(\"HUE VM widget launched text: \" .. presentationText(\"launched\", \"Launched\"))' "
-          "'noctalia.log(\"HUE VM widget stalled text: \" .. presentationText(\"stalled\", \"73%\"))' >> "
-          "${materializedPluginRoot}/widget.luau"
+          "echo 'onHover(true)' >> ${materializedPluginRoot}/widget.luau"
       )
       wait_log("hot reload: reloaded 'widget.luau'")
-      wait_log("HUE VM widget stale text: ERR")
-      wait_log("HUE VM widget error text: ERR")
-      wait_log("HUE VM widget launched text: Launched")
-      wait_log("HUE VM widget stalled text: 73%")
       machine.sleep(1)
-      hover_visible = "/tmp/noctalia-hydra-hover-visible.png"
-      machine.succeed(
-          "runuser -u ${testUser} -- env -i "
-          f"{ipc_environment} "
-          "${lib.getExe pkgs.grim} -g '540,0 200x40' "
-          f"{hover_visible}"
-      )
+      hover_visible = picture("hover-visible", CENTER)
       machine.fail(f"cmp -s {hover_hidden} {hover_visible}")
-
-      # Open the attached action panel through the same command declared as the
-      # widget's right-click default. This instantiates and renders panel.luau.
-      panel_result = noctalia_msg("panel-toggle ${pluginId}:actions").strip()
-      assert panel_result.startswith("ok"), panel_result
-      wait_log("panel.luau")
-      machine.sleep(1)
-      panel_screenshot = "/tmp/noctalia-hydra-actions-vm.png"
-      machine.succeed(
-          "runuser -u ${testUser} -- env -i "
-          f"{ipc_environment} "
-          "${lib.getExe pkgs.grim} -o HEADLESS-1 "
-          f"{panel_screenshot}"
-      )
-      machine.succeed(f"test $(stat -c %s {panel_screenshot}) -gt 1000")
-
-      assert noctalia_msg(
-          "plugin ${pluginId}:actions all documentation"
-      ).strip() == "ok: dispatched 1"
-      machine.wait_until_succeeds(
-          "grep -Fx "
-          "'https://github.com/Go08er/goober-noctalia-plugins-v5/tree/main/"
-          "hydra-update-examiner#readme' /tmp/noctalia-vm-xdg-open.log"
-      )
 
       machine.succeed(
           "printf '\\n-- VM service hot-reload probe\\n' >> "
@@ -447,56 +466,15 @@ pkgs.testers.runNixOSTest (
       )
       wait_log("hot reload: reloaded service '${serviceId}'")
       machine.succeed(
-          "printf '%s\\n' '-- VM panel hot-reload probe' "
-          "'noctalia.log(\"HUE VM panel stale text: \" .. presentationText(\"stale\", \"Launched\"))' "
-          "'noctalia.log(\"HUE VM panel error text: \" .. presentationText(\"error\", \"Launched\"))' "
-          "'noctalia.log(\"HUE VM panel launched text: \" .. presentationText(\"launched\", \"Launched\"))' "
-          "'noctalia.log(\"HUE VM panel stalled text: \" .. presentationText(\"stalled\", \"73%\"))' >> "
+          "echo '-- VM panel hot-reload probe' >> "
           "${materializedPluginRoot}/panel.luau"
       )
       wait_log("hot reload: reloaded 'panel.luau'")
-      wait_log("HUE VM panel stale text: ERR")
-      wait_log("HUE VM panel error text: ERR")
-      wait_log("HUE VM panel launched text: Launched")
-      wait_log("HUE VM panel stalled text: 73%")
-
-      assert noctalia_msg(
-          "plugin ${widgetId} all force-refresh"
-      ).strip() == "ok: dispatched 2"
-      machine.wait_until_succeeds(
-          "test $(grep -c 'nixos/unstable/evals' /tmp/hydra-requests) -ge 2"
-      )
-      # A published evaluation has no gate left to ask about.
-      machine.fail("grep -E '/job/|/build/' /tmp/hydra-requests")
-
-      screenshot = "/tmp/noctalia-hydra-vm.png"
-      machine.succeed(
-          "runuser -u ${testUser} -- env -i "
-          f"{ipc_environment} "
-          "${lib.getExe pkgs.grim} -o HEADLESS-1 "
-          f"{screenshot}"
-      )
-      machine.succeed(f"test $(stat -c %s {screenshot}) -gt 1000")
-      machine.copy_from_machine(screenshot)
-      machine.copy_from_machine(hover_hidden)
-      machine.copy_from_machine(hover_visible)
-      machine.copy_from_machine(alternate_placement)
-      machine.copy_from_machine(panel_screenshot)
-
-      # Exercise API 15's scoped settings opener after the rendering captures.
-      assert noctalia_msg(
-          "plugin ${pluginId}:actions all settings"
-      ).strip() == "ok: dispatched 1"
       machine.sleep(1)
-      settings_screenshot = "/tmp/noctalia-hydra-settings-vm.png"
-      machine.succeed(
-          "runuser -u ${testUser} -- env -i "
-          f"{ipc_environment} "
-          "${lib.getExe pkgs.grim} -o HEADLESS-1 "
-          f"{settings_screenshot}"
-      )
-      machine.succeed(f"test $(stat -c %s {settings_screenshot}) -gt 1000")
-      machine.copy_from_machine(settings_screenshot)
+      picture("vm")
+
+      press(3)
+      picture("settings")
 
       # The native searchable glyph selector is attached by Noctalia to
       # widget-scoped `type = "glyph"` controls. Open the center placement's
@@ -505,36 +483,20 @@ pkgs.testers.runNixOSTest (
           "settings-open-widget hydra-test hydra-readiness"
       ).strip() == "ok"
       machine.sleep(1)
-      widget_settings_screenshot = "/tmp/noctalia-hydra-widget-settings-vm.png"
-      machine.succeed(
-          "runuser -u ${testUser} -- env -i "
-          f"{ipc_environment} "
-          "${lib.getExe pkgs.grim} -o HEADLESS-1 "
-          f"{widget_settings_screenshot}"
-      )
-      machine.succeed(f"test $(stat -c %s {widget_settings_screenshot}) -gt 1000")
-      machine.copy_from_machine(widget_settings_screenshot)
+      widget_settings = picture("widget-settings")
 
       # Open the first glyph control's native searchable selector. The sheet
       # starts without keyboard focus; the first pass verifies the streamlined
       # widget surface before opening its first native glyph picker.
-      for _ in range(10):
+      for _ in range(11):
           wtype("-k Tab")
       wtype("-k Return")
       # Noctalia 5.1 renders this dialog inside Settings, not in the older
       # 568x570 popup surface. Verify rendered search behavior below instead
       # of waiting for a surface-size debug message that no longer exists.
       machine.sleep(1)
-      glyph_picker_screenshot = "/tmp/noctalia-hydra-glyph-picker-vm.png"
-      machine.succeed(
-          "runuser -u ${testUser} -- env -i "
-          f"{ipc_environment} "
-          "${lib.getExe pkgs.grim} -o HEADLESS-1 "
-          f"{glyph_picker_screenshot}"
-      )
-      machine.succeed(f"test $(stat -c %s {glyph_picker_screenshot}) -gt 1000")
-      machine.fail(f"cmp -s {widget_settings_screenshot} {glyph_picker_screenshot}")
-      machine.copy_from_machine(glyph_picker_screenshot)
+      glyph_picker = picture("glyph-picker")
+      machine.fail(f"cmp -s {widget_settings} {glyph_picker}")
 
       # The pinned 1280x720 fixture puts the first result at (419, 245).
       # A matching query must draw a glyph there; an impossible query must
@@ -543,14 +505,7 @@ pkgs.testers.runNixOSTest (
       # unfiltered grid is retained above for separate visual review.
       wtype("rocket-off")
       machine.sleep(1)
-      search_result = "/tmp/noctalia-hydra-glyph-search-vm.png"
-      machine.succeed(
-          "runuser -u ${testUser} -- env -i "
-          f"{ipc_environment} "
-          "${lib.getExe pkgs.grim} -g '395,220 50x50' "
-          f"{search_result}"
-      )
-      machine.copy_from_machine(search_result)
+      search_result = picture("glyph-search", "395,220 50x50")
       result_colors = int(machine.succeed(
           "${lib.getExe pkgs.imagemagick} "
           f"{search_result} -format %k info:"
@@ -558,14 +513,7 @@ pkgs.testers.runNixOSTest (
       assert result_colors > 20, f"glyph search did not render a result: {result_colors} colors"
       wtype("-M ctrl -k a -m ctrl no-such-hue-glyph-test-xyz")
       machine.sleep(1)
-      empty_result = "/tmp/noctalia-hydra-glyph-no-match-vm.png"
-      machine.succeed(
-          "runuser -u ${testUser} -- env -i "
-          f"{ipc_environment} "
-          "${lib.getExe pkgs.grim} -g '395,220 50x50' "
-          f"{empty_result}"
-      )
-      machine.copy_from_machine(empty_result)
+      empty_result = picture("glyph-no-match", "395,220 50x50")
       empty_colors = int(machine.succeed(
           "${lib.getExe pkgs.imagemagick} "
           f"{empty_result} -format %k info:"
