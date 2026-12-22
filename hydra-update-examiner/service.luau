@@ -173,6 +173,7 @@ check = function(kind, patient)
             else
                 problem, badChannel = noctalia.tr("errors." .. errorKey, errorParams), errorKey == "unsupported_channel"
                 noctalia.log("hydra-update-examiner: " .. problem)
+                startedAt = nil -- "Check again" works at once then
                 if kind == "timer" then
                     countFailures(math.min(failures + 1, MAX_COUNTED_FAILURES))
                 end

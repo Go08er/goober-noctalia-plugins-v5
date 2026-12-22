@@ -652,6 +652,14 @@ Checked at 13:20.""")
             equal(since(), "revision evals gate parts revision evals gate parts")
         """)
 
+    def test_refresh_right_after_a_failure(self) -> None:
+        self.service("""
+            equal(status().offline, true)
+            web.down.revision = nil                                      -- the network is up a moment after the login
+            wait(5) onIpc("refresh") equal(status().situation, "waiting") equal(status().offline, false)
+            since() wait(5) onIpc("refresh") equal(since(), "")
+        """, "web.down.revision = true")
+
     def test_opening_hydra(self) -> None:
         self.service("""
             onIpc("open") equal(#launched, 0) equal(errors[1], "Could not open the Hydra page.")
