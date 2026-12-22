@@ -271,9 +271,7 @@ local noctalia = {
         watch = function(key, callback) watches[key] = callback end,
     },
 }
--- Noctalia 5.2, the oldest supported, has no ui.segmented.
 local ui = setmetatable({}, { __index = function(_table, kind)
-    if kind == "segmented" and not NEWER_HOST then return nil end
     return function(props, children) return { kind = kind, props = props or {}, children = children or {} } end
 end })
 local panel = {
@@ -881,12 +879,9 @@ class PanelFixtureMatrix(unittest.TestCase):
         assert state is not None and menu is not None, output
         return state.group(1), menu.group(1)
 
-    def present(
-        self, entry: str, state: str, menu: str, checks: str, opener: str = "", newer_host: bool = False
-    ) -> str:
+    def present(self, entry: str, state: str, menu: str, checks: str, opener: str = "") -> str:
         source = (
             self.prelude
-            + f"local NEWER_HOST = {to_luau(newer_host)}\n"
             + f"local STATE = {state}\nlocal MENU = {menu}\nlocal EXISTING = {to_luau(EXISTING)}\n"
             + textwrap.dedent(PANEL_HOST)
             + module_shim()
@@ -916,17 +911,6 @@ class PanelFixtureMatrix(unittest.TestCase):
                     (Path(dump_dir) / f"{name}.txt").write_text(tree, encoding="utf-8")
                 if name in WIDGET_CHECKS:
                     self.present("widget.luau", state, menu, WIDGET_CHECKS[name])
-
-    def test_a_newer_host_gets_the_container_colour_by_its_new_name(self) -> None:
-        state, menu = self.publish("two-outputs")
-        self.present(
-            "panel.luau",
-            state,
-            menu,
-            'assert(keyed("playlist-mc-day").props.fill == "surface_container/0")',
-            PANEL_OPEN,
-            newer_host=True,
-        )
 
     def test_install_kind_line_and_conflict_card(self) -> None:
         menu = "{ playlists = {}, displays = {}, error = '' }"

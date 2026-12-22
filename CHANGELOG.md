@@ -48,11 +48,6 @@ All notable staging changes will be recorded here.
 - After updating in place, restart Noctalia (or disable and enable the plugin).
   Until then the old service looks for the helper and every check fails.
 
-### Wall-in-One companion
-
-- Use the panel container colour by its new name on Noctalia 5.4 and newer. It
-  looks the same.
-
 ## 2026-11-10 — HUE 0.4.3 and Wall-in-One companion 0.3.1
 
 ### Hydra Update Examiner 0.4.3
