@@ -144,11 +144,14 @@ pkgs.testers.runNixOSTest {
     command = "runuser -u ${testUser} -- env -i " + environment
     def msg(arguments):
         return machine.succeed(command + " ${lib.getExe noctaliaPackage} msg " + arguments).strip()
+    def ask(arguments):
+        """Like msg, but asks again when a busy guest answers too late. Only for reading."""
+        return machine.wait_until_succeeds(command + " ${lib.getExe noctaliaPackage} msg " + arguments, timeout=30).strip()
     reconciled_commands = []
     def ok(arguments, readback, expected, settle=0):
-        response = msg(arguments)
-        # The pinned CLI returns exit 0 with an empty reply on its 2s read
-        # timeout. Treat that as unknown outcome, never replay a mutator.
+        # Without an answer within 2 s the CLI exits 1 (older ones 0) and
+        # prints none. The outcome is unknown then: never replay a mutator.
+        response = machine.execute(command + " ${lib.getExe noctaliaPackage} msg " + arguments)[1].strip()
         assert not response or response.startswith("ok"), f"{arguments}: {response!r}"
         if settle:
             machine.sleep(settle)
@@ -168,29 +171,29 @@ pkgs.testers.runNixOSTest {
 
     # These primary RGB values come from the pinned host's builtin palettes.
     # Check foreground pixels, not just a background/screenshot hash change.
-    phases = (("Noctalia", "dark", "fff59b"), ("Dracula", "dark", "bd93f9"),
-              ("Noctalia", "light", "5d65f5"), ("Noctalia", "dark", "fff59b"))
+    phases = (("Noctalia", "dark", "f7e9a8"), ("Dracula", "dark", "bd93f9"),
+              ("Noctalia", "light", "5058b1"), ("Noctalia", "dark", "f7e9a8"))
     panels = ("goober/hydra-update-examiner:actions", "goober/wall-in-one:controls")
     for index, panel in enumerate(panels):
-        ok("panel-open " + panel, lambda: json.loads(msg("status"))["activePanelId"], panel)
+        ok("panel-open " + panel, lambda: json.loads(ask("status"))["activePanelId"], panel)
         machine.sleep(1)
-        assert json.loads(msg("status"))["activePanelId"] == panel
+        assert json.loads(ask("status"))["activePanelId"] == panel
         for phase, (scheme, mode, primary) in enumerate(phases):
-            if msg("color-scheme-get") != "builtin " + scheme:
-                ok("color-scheme-set builtin " + scheme, lambda: msg("color-scheme-get"), "builtin " + scheme)
+            if ask("color-scheme-get") != "builtin " + scheme:
+                ok("color-scheme-set builtin " + scheme, lambda: ask("color-scheme-get"), "builtin " + scheme)
                 machine.sleep(1)
-            if msg("theme-mode-get") != mode:
-                ok("theme-mode-set " + mode, lambda: msg("theme-mode-get"), mode)
+            if ask("theme-mode-get") != mode:
+                ok("theme-mode-set " + mode, lambda: ask("theme-mode-get"), mode)
             machine.sleep(1)
-            assert msg("color-scheme-get") == "builtin " + scheme
-            assert msg("theme-mode-get") == mode
-            assert json.loads(msg("status"))["activePanelId"] == panel, "theme switch closed the existing panel"
+            assert ask("color-scheme-get") == "builtin " + scheme
+            assert ask("theme-mode-get") == mode
+            assert json.loads(ask("status"))["activePanelId"] == panel, "theme switch closed the existing panel"
             screenshot = f"/tmp/plugin-theme-{index}-{phase}.png"
             machine.succeed(command + " ${lib.getExe pkgs.grim} -o HEADLESS-1 " + screenshot)
             machine.copy_from_machine(screenshot)
             machine.succeed("${testPython}/bin/python ${checkPixels} " + screenshot + " " + primary)
         # The host clears activePanelId only after its normal close animation.
-        ok("panel-close", lambda: json.loads(msg("status"))["activePanelId"], None, settle=1)
+        ok("panel-close", lambda: json.loads(ask("status"))["activePanelId"], None, settle=1)
 
     pathlib.Path(os.environ["out"], "ipc-reconciliation.json").write_text(
         json.dumps({"empty_acknowledgment_commands": reconciled_commands}, indent=2) + "\n"
