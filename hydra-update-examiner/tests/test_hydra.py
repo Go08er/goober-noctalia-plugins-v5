@@ -582,7 +582,11 @@ Checked at 13:20.""")
             onConfigChanged()
             equal(status().situation, "no_channel") equal(status().problem, "No exact channel is set.")
             equal(since(), "")
+            config.custom_channel = "nixos-27.11"                        -- a good name, but there is none yet
+            onConfigChanged() equal(status().situation, "no_channel") equal(status().offline, false)
             config.channel_preset = "nixos-unstable" onConfigChanged() equal(status().situation, "waiting")
+            web.revision["nixos-unstable"] = nil                         -- one that was there is only out of reach
+            wait(3600) update() equal(status().situation, "waiting") equal(status().offline, true)
         """)
 
     def test_stable_channels(self) -> None:

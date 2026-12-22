@@ -315,6 +315,8 @@ function M.check(saved, options, fetch, done)
         ask(`https://channels.nixos.org/{name}/git-revision`, nil, function(body, status)
             if status == 404 and names[index + 1] ~= nil then
                 return revision(index + 1)
+            elseif status == 404 and saved == nil and #names == 1 then
+                return done(nil, "unsupported_channel", { channel = name })
             end
             local found = (body or ""):match("^(%x+)%s*$")
             if found == nil or #found ~= 40 then
