@@ -200,9 +200,12 @@ function M.check(saved, options, fetch, done)
         if gate.id == 0 then
             return finish()
         elseif gate.parts ~= nil and not force then
+            local waiting = #gate.parts.waiting
             -- The gate fails with its first part, and the others go on.
-            local over = gate.finished and #gate.parts.waiting == 0
-            if over or not due(gate.parts.checkedAt, if hot(entry, threshold) then 15 * MINUTE else 6 * HOUR, now) then
+            local over = gate.finished and waiting == 0
+            -- More are waiting than Hydra has left: some have finished since.
+            local often = hot(entry, threshold) or waiting >= entry.evaluation.queued
+            if over or not due(gate.parts.checkedAt, if often then 15 * MINUTE else 6 * HOUR, now) then
                 return finish()
             end
         elseif gate.finished and not force then
