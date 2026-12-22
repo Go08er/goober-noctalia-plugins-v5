@@ -684,7 +684,10 @@ class Validator:
         for accessor in OBSOLETE_CONFIG_ACCESSOR.findall(source):
             self.error(entry_path, f"removed config accessor '{accessor}'; use noctalia.getConfig")
         for key in TRANSLATION_CALL.findall(source):
-            if key not in translations:
+            # trp() finds "<key>.other", and a key that ends in a dot is the
+            # start of one that is completed at run time.
+            completed = key.endswith(".") and any(known.startswith(key) for known in translations)
+            if not completed and key not in translations and f"{key}.other" not in translations:
                 self.error(entry_path, f"runtime references missing translation '{key}'")
         for key in CONFIG_CALL.findall(source):
             if key not in allowed_settings:
