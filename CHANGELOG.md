@@ -33,11 +33,13 @@ All notable staging changes will be recorded here.
   172 programs and about 0.4 seconds of processor time of every full check;
   now none and about 0.01 seconds. HUE no longer needs `bash`, `curl`, `jq`,
   `perl`, `flock` or the other commands; only `xdg-open` is left.
-- A full check is four requests and 212 KB instead of five and 962 KB: job
-  counts come from Hydra's 30 KB evaluation list instead of its 750 KB page.
-- Correct the pending count. HUE added every job that is new in an evaluation,
-  finished or not. For evaluation 1833040 it said 299 pending; Hydra's own page
-  says 247.
+- A full check is four requests and 212 KB instead of five and 962 KB.
+- After a failed check, HUE tries again in 2 minutes, then 4, 8, 16 and 32,
+  then every hour (or at the chosen interval, if that is longer). That covers a
+  login before the network is up. Check again works at once after a failed
+  check and doesn't lengthen the wait.
+- A release that doesn't exist (yet), for example a mistyped one, shows *No
+  such channel* instead of *Can't reach Hydra*.
 - Show the last answer at once after Noctalia restarts. It is kept in the
   plugin's data folder; the old `~/.cache/hydra-update-examiner/` can be
   deleted.
