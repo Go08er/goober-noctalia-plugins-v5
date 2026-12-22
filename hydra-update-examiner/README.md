@@ -133,7 +133,7 @@ noctalia msg panel-toggle goober/hydra-update-examiner:actions
 
 | Command | Does |
 | --- | --- |
-| `refresh` | Checks again now, like the check-again button. Ignored within 30 seconds of the last check. |
+| `refresh` | Checks again now, like the check-again button. Ignored within 30 seconds of a check that succeeded. |
 | `force-refresh` | The same, without the 30-second wait. |
 | `open` | Opens the channel's evaluations on Hydra in the browser. |
 | `panel-toggle` | Opens or closes the panel. |
@@ -141,8 +141,16 @@ noctalia msg panel-toggle goober/hydra-update-examiner:actions
 ## Limits you may notice
 
 - After a failed check, for example at login before the network is up, HUE
-  waits the normal interval. Check again to do it at once.
-- An update can show up to 6 hours late if HUE never saw the blockers pass.
+  tries again in 2 minutes, then 4, 8, 16 and 32, then every hour (or at your
+  interval, if that is longer). Check again works at once and doesn't lengthen
+  the wait.
+- An update shows at the next check after the channel moved, so at most one
+  interval late.
+- Until the "Nearly done at" share of builds is finished (90 % by default), the
+  blockers' numbers can be up to 6 hours old. Fresher ones would cost Hydra
+  180 KB each time.
+- A release that doesn't exist (yet), for example a mistyped one, shows *No
+  such channel*.
 - When Hydra can't be reached, the last answer stays, with its time.
 - Clean keeps the 5 newest versions and the running one. Boot menu entries of
   removed versions go with the next rebuild.
@@ -177,8 +185,9 @@ Tests, which never contact Hydra: `python3 tests/test_hydra.py`.
 
 ## Development note
 
-The v5 port was prepared with OpenAI Codex assistance. It is available as a standalone custom Git source and has not been
-submitted to an upstream Noctalia catalog.
+The v5 port was prepared with OpenAI Codex. Nearly all changes since then,
+version 0.5.0 included, were made with Claude. It is available as a standalone
+custom Git source and has not been submitted to an upstream Noctalia catalog.
 
 ## License
 
