@@ -14,7 +14,7 @@ catalogs; add it as a custom Git source using one of the methods below.
 
 | Plugin | Version | Status |
 | --- | --- | --- |
-| `goober/hydra-update-examiner` | `0.5.0` | API 22 minimum, checks Hydra from inside Noctalia |
+| `goober/hydra-update-examiner` | `0.5.0` | API 22 minimum (older hosts get `0.4.3`); shows if a NixOS update is ready and runs your update commands |
 | `goober/wall-in-one` | `0.3.1` | **Pre-alpha, in testing.** API 32 minimum (hosts at API 17–31 get `0.1.3`); launcher and thin client for the [Wall-in-One](https://github.com/Go08er/wall-in-one) app, which is also pre-alpha |
 
 ## Repository layout
@@ -28,7 +28,7 @@ hydra-update-examiner/
   panel.luau
   service.luau
   widget.luau
-  lib/hydra.luau
+  lib/
   translations/en.json
 wall-in-one/
   plugin.toml
@@ -228,18 +228,12 @@ exercises the cross-repository integration.
 
 ### Hydra Update Examiner customization
 
-The plugin gear exposes only the singleton poller's channel, interval, and
-readiness-threshold controls. Middle-click a placed widget to edit that
-placement's text mode, colors, glyphs, and native Actions bindings together.
-The glyph fields use Noctalia's searchable picker. Left-click refresh and
-right-click panel defaults are ordinary native actions, so they are visible and
-replaceable in the same widget editor; middle-click keeps the shell's standard
-settings route.
-
-V0.4.0 removes the temporary shared/local appearance duplication from v0.2 and
-v0.3. Existing widget-local display, color, and glyph values remain applicable;
-obsolete `shared_*` and `use_shared_*` keys can be removed from handwritten
-configuration.
+The plugin gear holds the channel, interval and threshold, and the Update,
+Clean and Optimize commands. Middle-click a placed widget to edit that
+placement's number, colors, glyphs and native Actions bindings together. Left
+and right click open the panel; these are ordinary native actions, so they are
+visible and replaceable in the same widget editor. See
+[`hydra-update-examiner/README.md`](hydra-update-examiner/README.md).
 
 Run the repository checks with:
 
@@ -265,8 +259,8 @@ nix build -L path:.#vm-test
 The VM tests pin stable Noctalia tag `v5.8.0`. They use in-guest sources,
 headless Sway, software rendering, and
 deterministic command fixtures without touching the host Noctalia session or
-configuration. The original `vm-test` retains Hydra's render and glyph-picker
-coverage. The shared `vm-test-theme` checks live theme changes in both plugins'
+configuration. The original `vm-test` covers Hydra's widget, panel, a real
+terminal for Update, and the glyph picker. The shared `vm-test-theme` checks live theme changes in both plugins'
 widgets and open panels. `nix build -L path:.#vm-preview-companion` renders the
 Wall-in-One panel in 12 fixture states (runtime and keep-alive), dark and
 light, against a fake app and a fake `systemctl`.
