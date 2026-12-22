@@ -2,6 +2,31 @@
 
 All notable staging changes will be recorded here.
 
+## Unreleased
+
+### Hydra Update Examiner 0.5.0
+
+- Check Hydra from inside Noctalia. The bash helper is gone, and with it the
+  164 processes and about 0.45 seconds of CPU time of every full check. HUE no
+  longer needs `bash`, `curl`, `jq`, `perl`, `flock` or the other commands; only
+  `xdg-open` is left, for its links.
+- Read an evaluation's job counts from Hydra's 30 KB evaluation list instead of
+  its 750 KB page. A full check is four requests instead of five.
+- Correct the pending count. HUE added every job that is new in an evaluation,
+  finished or not. For evaluation 1833040 it said 299 pending; Hydra's own page
+  says 247. The progress and readiness percentages can change slightly for the
+  same reason.
+- Show the last answer at once after Noctalia restarts.
+- Keep what it knows in the plugin's data folder. The old
+  `~/.cache/hydra-update-examiner/` can be deleted.
+- Require plugin API 22 (`v5.0.0-beta.8`), for Luau modules. Older hosts keep
+  0.4.3.
+
+### Wall-in-One companion
+
+- Use the panel container colour by its new name on Noctalia 5.4 and newer. It
+  looks the same.
+
 ## 2026-11-10 — HUE 0.4.3 and Wall-in-One companion 0.3.1
 
 ### Hydra Update Examiner 0.4.3

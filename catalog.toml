@@ -3,15 +3,21 @@
 [[plugin]]
 id = "goober/hydra-update-examiner"
 name = "Hydra Update Examiner"
-version = "0.4.3"
+version = "0.5.0"
 author = "goober"
 license = "MIT"
 icon = "server-bolt"
 description = "Shows NixOS and Nixpkgs channel readiness from Hydra gate status."
 deprecated = false
-plugin_api = 15
+plugin_api = 22
 tags = ["bar", "indicator", "nixos", "system"]
-dependencies = ["bash", "curl", "jq", "perl", "grep", "awk", "sed", "head", "date", "cat", "flock", "mkdir", "mv", "rm", "timeout", "xdg-open"]
+dependencies = ["xdg-open"]
+
+# Hosts below API 22 keep the last release written for them.
+[[plugin.release]]
+plugin_api = 15
+version = "0.4.3"
+rev = "9e5f461c2e14998f0eba39f384abb26c32ddcd8e"
 
 [[plugin]]
 id = "goober/wall-in-one"

@@ -47,7 +47,8 @@ fixtures.
 The Hydra suite covers the pinned host's native lint and config
 validation; two independent widget presentations; native action defaults;
 service, widget, and panel IPC; hover rendering; all three hot-reload paths;
-correctly scoped polling and appearance settings; the response helper;
+correctly scoped polling and appearance settings; requests over HTTPS to a
+stand-in Hydra (`fake-hydra.nix`), and disabling the plugin during one;
 screenshots; keyboard opening of Noctalia's native searchable glyph menu;
 and rendered matching/no-match search results. Noctalia 5.1 and the pinned 5.2
 both host the picker inside Settings, so the test does not depend on the

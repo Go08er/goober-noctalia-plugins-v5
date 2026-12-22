@@ -14,7 +14,7 @@ catalogs; add it as a custom Git source using one of the methods below.
 
 | Plugin | Version | Status |
 | --- | --- | --- |
-| `goober/hydra-update-examiner` | `0.4.3` | API 15 minimum, streamlined v5 settings |
+| `goober/hydra-update-examiner` | `0.5.0` | API 22 minimum, checks Hydra from inside Noctalia |
 | `goober/wall-in-one` | `0.3.1` | **Pre-alpha, in testing.** API 32 minimum (hosts at API 17–31 get `0.1.3`); launcher and thin client for the [Wall-in-One](https://github.com/Go08er/wall-in-one) app, which is also pre-alpha |
 
 ## Repository layout
@@ -28,8 +28,8 @@ hydra-update-examiner/
   panel.luau
   service.luau
   widget.luau
+  lib/hydra.luau
   translations/en.json
-  scripts/hydra-channel-progress
 wall-in-one/
   plugin.toml
   README.md
@@ -46,9 +46,10 @@ tests/vm/
 
 Noctalia v5 discovers Git sources through `catalog.toml`. Each plugin lives in
 a root directory matching the plugin part of its `author/plugin` id. Hydra
-targets API 15. Wall-in-One targets API 32 (Noctalia 5.2) for Luau modules,
-panel context menus and container tooltips; its `[[plugin.release]]` row in
-`catalog.toml` keeps companion `0.1.3` (API 17) installable on older hosts.
+targets API 22 (`v5.0.0-beta.8`) for Luau modules. Wall-in-One targets API 32
+(Noctalia 5.2) for Luau modules, panel context menus and container tooltips. The
+`[[plugin.release]]` rows in `catalog.toml` keep Hydra `0.4.3` (API 15) and
+companion `0.1.3` (API 17) installable on older hosts.
 These are minimum API levels, not the test host's version: updating the host
 does not require dropping support for older compatible hosts.
 
@@ -158,19 +159,13 @@ not delete an independently cloned development checkout.
 An update that Noctalia applies while it runs (the refresh control, `plugins
 update`, or `plugins.auto_update = "all"`) replaces the plugin's directory, but
 Noctalia keeps each already running background service on its old code. The
-manifest, translations, helper scripts, widget and panel are new at once; the
+manifest, translations, widget and panel are new at once; the
 service stays old until **Noctalia is restarted, or the plugin is disabled and
-enabled again**. Do that after every update.
+enabled again**. Do that after every update, and after going back to an older
+release.
 
-Until then, for Hydra Update Examiner 0.4.3 the old service does not pass the
-parent-process watch to the helper, has no failure backoff and drops a Refresh
-pressed during a poll; for the Wall-in-One companion 0.3.1 the plain **Open
-Wall-in-One** link still opens the app's Store instead of its Library.
-
-Going back to an older release in place without that restart is worse: a
-running 0.4.3 Hydra service passes `--parent-pid` to a restored 0.4.2 helper,
-which prints nothing, so every check fails with "invalid JSON" until the
-restart.
+Until then, a running Hydra Update Examiner 0.4.3 service reports a missing
+helper, because 0.5.0 has none.
 
 ## Local development
 
@@ -251,6 +246,7 @@ Run the repository checks with:
 ```bash
 python3 tools/validate.py
 noctalia plugins lint hydra-update-examiner wall-in-one
+python3 hydra-update-examiner/tests/test_hydra.py
 python3 wall-in-one/tests/test_thin_client.py
 ```
 

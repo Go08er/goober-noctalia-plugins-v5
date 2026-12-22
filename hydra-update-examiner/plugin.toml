@@ -1,14 +1,14 @@
 id = "goober/hydra-update-examiner"
 name = "Hydra Update Examiner"
-version = "0.4.3"
-plugin_api = 15
+version = "0.5.0"
+plugin_api = 22
 author = "goober"
 license = "MIT"
 icon = "server-bolt"
 description = "Shows NixOS and Nixpkgs channel readiness from Hydra gate status."
 deprecated = false
 tags = ["bar", "indicator", "nixos", "system"]
-dependencies = ["bash", "curl", "jq", "perl", "grep", "awk", "sed", "head", "date", "cat", "flock", "mkdir", "mv", "rm", "timeout", "xdg-open"]
+dependencies = ["xdg-open"]
 
 # Data-source settings are plugin-wide because the singleton service owns one
 # poll stream shared by every bar placement.

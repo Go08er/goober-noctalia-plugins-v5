@@ -32,12 +32,16 @@ when a channel will advance.
 
 ## v5 architecture
 
-- `service.luau` is a singleton that schedules refreshes and publishes status.
+- `service.luau` is a singleton that decides when to check, keeps the last
+  answer, and publishes one status for everything else.
+- `lib/hydra.luau` makes the requests, reads the answers and scores them. It
+  reports facts and stable keys; the service builds all text from
+  `translations/`.
 - `widget.luau` is a thin bar client watching the shared status channel.
 - `panel.luau` is the native attached action surface opened by right click.
 - `plugin.toml` generates native settings UI; there is no QML settings page.
-- `scripts/hydra-channel-progress` is the request-budgeted shell backend. It
-  reports facts and stable keys; the service builds all text from `translations/`.
+
+Everything runs inside Noctalia: a check starts no processes.
 
 One service feeds every widget placement, avoiding duplicate requests when the
 widget appears on multiple bars or monitors. Failed refreshes retain the last
@@ -99,14 +103,10 @@ Refresh the Git source with the Settings source refresh control or:
 noctalia msg plugins update goober-v5
 ```
 
-After an update, restart Noctalia (or disable and enable the plugin) so the new
-service code runs. Noctalia replaces the plugin's files in place but keeps the
-running service on its old code; the helper, translations, widget and panel are
-new at once. Until the restart, 0.4.3's parent-process watch, failure backoff
-and queued Refresh are not active. Going back to 0.4.2 in place without a
-restart is worse: the still-running 0.4.3 service passes an option the 0.4.2
-helper cannot handle, so every check fails with "invalid JSON" until you
-restart.
+After an update, restart Noctalia (or disable and enable the plugin). Noctalia
+replaces the plugin's files in place but keeps the running service on its old
+code, and a 0.4.3 service looks for a helper script that 0.5.0 no longer has:
+until the restart, every check says that the helper is missing.
 
 To stop using HUE, disable just this plugin:
 
@@ -160,9 +160,9 @@ noctalia msg plugin goober/hydra-update-examiner:status all force-refresh
 noctalia msg plugin goober/hydra-update-examiner:status all open
 ```
 
-Both refresh IPC actions bypass the network-data TTLs and reread a finished
-gate; `force-refresh` also bypasses the 30-second click cooldown. Scheduled
-polls continue to use cache.
+Both refresh IPC actions ignore the ages below and look at a finished gate
+again; `force-refresh` also bypasses the 30-second click cooldown. Scheduled
+checks keep to the ages.
 
 The actions panel is also addressable for testing or automation:
 
@@ -260,134 +260,62 @@ the public NixOS/Nixpkgs channels mapped by the backend.
 
 ## Requirements
 
-The pinned test source is stable Noctalia tag `v5.8.0`.
-The manifest still targets plugin API level 15: API 14 provides
-overridable widget gesture defaults, and API 15 provides the scoped
-plugin-settings action used by the attached panel. Updating the test host does
-not raise that minimum requirement. The port also needs these commands
-on `PATH`:
+Noctalia with plugin API level 22 (`v5.0.0-beta.8`) or newer, for Luau modules.
+Older hosts keep HUE 0.4.3. The only command it needs is `xdg-open`, for **Open
+Hydra** and **Documentation**.
 
-- `bash`
-- `curl` 8.4 or newer (needed to enforce the
-  [response limit while streaming](https://curl.se/docs/manpage.html#--max-filesize))
-- `jq`
-- `perl`
-- `grep`
-- `awk`
-- `sed`
-- `head`
-- `date`
-- `cat`
-- `flock`
-- `mkdir`
-- `mv`
-- `rm`
-- `timeout`
-- `xdg-open` for the panel's Open Hydra action
-
-On typical Linux systems, `head`, `date`, `cat`, `mkdir`, `mv`,
-and `rm` are supplied by GNU coreutils. The `flock` command is supplied by
-util-linux.
-
-On NixOS, a minimal explicit addition for commonly missing tools is:
-
-```nix
-environment.systemPackages = with pkgs; [
-  curl
-  jq
-  util-linux
-  xdg-utils
-];
-```
-
-The helper can be checked independently:
+Run the tests, which never contact Hydra, with:
 
 ```bash
-./scripts/hydra-channel-progress --channel nixos-unstable
-python3 tests/test_request_budget.py
+python3 tests/test_hydra.py
 ```
 
 ## Network behavior and limitations
 
-The backend makes read-only public requests to `channels.nixos.org`,
-`nix-channels.s3.amazonaws.com` for stable alias discovery, and
-`hydra.nixos.org`. It uses Hydra JSON for build data and the compact HTML eval
-list for candidate identity; Hydra's JSON eval list embeds millions of build
-IDs and is not suitable for a 55-second widget backend. The eval page supplies
-the grouped counts and revision in one response. Public services receive normal
-connection metadata such as IP address and user agent. Every request's
-User-Agent names the plugin and the repository URL:
-`hydra-update-examiner/<version> (+https://github.com/Go08er/goober-noctalia-plugins-v5)`.
-The version is read from the `plugin.toml` beside `scripts/` (the helper
-follows a symbolic link to itself to find it). If that file cannot be read, or
-its version line is not exactly `version = "x.y.z"`, the version is left out
-rather than guessed: `hydra-update-examiner (+https://github.com/...)`. There is
-no setting to turn the header off. It is fixed text plus that version and
-carries no user data, but it goes to every host the helper contacts, redirect
-targets included, so those operators can see the plugin, its version and the
-author's repository.
+HUE makes read-only public requests to `channels.nixos.org` (which redirects to
+`releases.nixos.org`) and `hydra.nixos.org`, over HTTPS, one after the other. A
+full check is four requests and about 200 KB:
 
-There is a single in-process polling service and a click cooldown, measured on
-a monotonic clock so that setting the clock back cannot extend it. A bounded,
-single-entry cache and cross-process `flock` prevent overlapping helper
-invocations from stampeding Hydra; each invocation reads the cache only while
-holding the lock. The helper stops itself after 50 seconds, or sooner if the
-Noctalia process that started it exits or dies. Disabling, reloading or
-unloading the plugin does not stop it; it ends at its 50-second deadline. Its
-requests stay in its process group, so the service's 55-second timeout also ends
-any request in flight. Noctalia cannot cancel a running command when a plugin
-unloads, so these limits end it instead.
-Temporary Hydra outages keep the last known result visible with a stale age
-when a cached result exists, or produce an error before the first successful
-observation.
-While polls keep failing, the automatic poll interval doubles with each
-consecutive failure, up to one hour and never below the configured interval.
-Only polls that Noctalia's timer starts count. These do not count when they
-fail: the poll at startup, the poll a settings change starts (or re-runs), a
-poll that was waiting for another to finish, and anything started by Refresh.
-So after starting without a network, the first failed timer poll is the first
-to count. When another session holds the cache lock (it is fetching), the
-helper answers from the cache. If the cache is younger than a minute that is an
-ordinary fresh result, so it counts as a success: another session has just
-fetched successfully. If the cache is older, or there is none, the answer is
-"Another refresh is already in progress" (stale or error), which says nothing
-about Hydra and counts as neither a failure nor a success. A poll of any kind
-that succeeds, or a settings change, returns the interval to the configured
-one. Refresh itself is never delayed by this.
+| Request | Gives | Asked again after |
+| --- | --- | --- |
+| The channel's `git-revision` | The published revision | 6 hours; 1 minute while a passed evaluation waits to be published |
+| The jobset's evaluation list (30 KB) | The newest evaluation, its revision and its job counts | 1 minute; 5 minutes once it is published or its gate has finished |
+| The gate job | Whether the gate waits, runs, passed or failed | 2 hours; 5 minutes near the end |
+| The gate's constituents | Which builds failed or still wait | 6 hours; 15 minutes near the end; at once when the gate changes |
 
-Requests and redirects are restricted to HTTPS, with a five-second connection
-timeout and a 16 MiB response ceiling. Oversized or malformed responses,
-including evaluation counts that are not decimal numbers of at most nine digits,
-use the same failure handling as an unavailable endpoint.
+"Near the end" means that finished jobs have reached the close threshold, or
+that the gate has failed. A published evaluation needs no gate requests. These
+ages are the least time between two requests, not a schedule: HUE checks once
+per refresh interval. **Refresh** ignores the ages, but not the 30-second click
+cooldown.
 
-The fixed-slot cache is
-`$XDG_CACHE_HOME/hydra-update-examiner/state.json`, falling back to
-`~/.cache/hydra-update-examiner/state.json`. Schema 3 has a 64 KiB ceiling on
-both reads and writes and stores only the current configured channel. It is safe
-to delete this file while troubleshooting; the helper recreates it atomically.
-Older cache schemas are discarded once to remove potentially incorrect final
-blocker counts. If the first fetch after upgrading is offline, HUE shows an
-error until a new snapshot is available; plugin settings are not reset.
+Pending jobs are the ones Hydra lists as queued. Up to 0.4.3 HUE also counted
+every job that is new in an evaluation as pending, finished or not.
 
-Discovery is cached for the configured channel. Normal TTLs are six hours for
-the channel revision, one hour for candidate identity, one minute for eval
-counts, two hours for gate status, and six hours for constituents. Once eval
-progress reaches the configured close threshold (or a gate is blocked), gate
-and constituent TTLs tighten to five and fifteen minutes. A changed gate also
-refreshes constituents immediately. A passed terminal gate checks the channel
-revision every minute, while paused candidates check for a replacement eval
-every five minutes. Conditional validators are not assumed for Hydra's dynamic
-responses. Stable aliases normally keep their resolved release indefinitely;
-if the expected May/November release does not exist yet, the cached fallback is
-marked provisional and discovery retries once per day until it appears.
+Hydra can restart a finished build under the same number, so a finished gate is
+looked at again 2, 4 and 8 hours later. If its constituents cannot be read, they
+are asked for three times, at least 15 minutes apart.
 
-Hydra can restart a finished build under the same ID, so a finished gate gets
-up to three recheck attempts, 2, 4 and 8 hours apart; a failed attempt counts
-too. If it is running again, its gate, blocker and eval counts are read at once. Blocker counts of a finished
-gate are final only when a non-empty list was read after it finished. If they
-cannot be fetched or validated, or the list is empty, known gate status remains
-visible and the counts are retried at least fifteen minutes apart, at most three
-times per gate. Refresh rereads a finished gate and its counts at any time.
+`nixos-stable` and `nixos-stable-small` mean the newest May or November release.
+Until that release exists, the one before it stands in and HUE looks again once
+a day.
+
+When Hydra cannot be reached, the last answer stays visible with its age, and
+the interval doubles with each automatic check that fails, up to an hour and
+never below the one you chose. Checks at startup, after a settings change or
+from **Refresh** do not lengthen it, and any check that succeeds resets it.
+
+Every request names the plugin, its version and this repository:
+`hydra-update-examiner/<version> (+https://github.com/Go08er/goober-noctalia-plugins-v5)`,
+so the operators can tell its requests apart and reach the author. It carries no
+user data, and there is no setting to turn it off. The servers also see your IP
+address, as with any request.
+
+The last answer is kept in `state.json` in the plugin's own data folder
+(`~/.local/state/noctalia/plugins/data/goober/hydra-update-examiner/`), so a
+restarted Noctalia shows it at once. It is safe to delete. HUE 0.4.3 and older
+used `~/.cache/hydra-update-examiner/`, which can be deleted as well. Two
+Noctalia sessions each keep their own answer and check on their own.
 
 ## Development note
 

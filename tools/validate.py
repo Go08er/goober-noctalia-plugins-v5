@@ -3,16 +3,12 @@
 
 from __future__ import annotations
 
-import argparse
 import json
-import os
 import re
-import shutil
-import subprocess
 import sys
 import tomllib
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -368,10 +364,8 @@ def manifest_setting_translation_keys(manifest: dict[str, Any]) -> set[str]:
 
 
 class Validator:
-    def __init__(self, require_shellcheck: bool) -> None:
-        self.require_shellcheck = require_shellcheck
+    def __init__(self) -> None:
         self.errors: list[str] = []
-        self.warnings: list[str] = []
         self.checked_modules: set[Path] = set()
 
     def error(self, path: Path, message: str) -> None:
@@ -1019,43 +1013,6 @@ class Validator:
         if len(levels) != len(set(levels)):
             self.error(catalog_path, f"{context} repeats a plugin_api level")
 
-    def validate_shell_helpers(self) -> None:
-        shellcheck = shutil.which("shellcheck")
-        if self.require_shellcheck and shellcheck is None:
-            self.errors.append("shellcheck is required but was not found on PATH")
-        elif shellcheck is None:
-            self.warnings.append("shellcheck not found; skipped shell lint")
-
-        for scripts_dir in sorted(ROOT.glob("*/scripts")):
-            for path in sorted(scripts_dir.rglob("*")):
-                if not path.is_file():
-                    continue
-                first_line = path.read_text(errors="replace").splitlines()[:1]
-                if not first_line or not first_line[0].startswith("#!"):
-                    continue
-                self.require(os.access(path, os.X_OK), path, "script must be executable")
-                shell = "bash" if "bash" in first_line[0] else "sh" if "sh" in first_line[0] else None
-                if shell is None:
-                    self.error(path, f"unsupported script interpreter: {first_line[0]}")
-                    continue
-                syntax = subprocess.run(
-                    [shell, "-n", str(path)],
-                    check=False,
-                    capture_output=True,
-                    text=True,
-                )
-                if syntax.returncode != 0:
-                    self.error(path, f"shell syntax failed: {syntax.stderr.strip()}")
-                if shellcheck is not None:
-                    lint = subprocess.run(
-                        [shellcheck, "-x", str(path)],
-                        check=False,
-                        capture_output=True,
-                        text=True,
-                    )
-                    if lint.returncode != 0:
-                        self.error(path, f"shellcheck failed:\n{lint.stdout.strip()}")
-
     def validate(self) -> int:
         self.validate_source_json()
         self.validate_source_toml()
@@ -1116,10 +1073,7 @@ class Validator:
         for plugin_id, (row, index) in catalog_rows.items():
             self.validate_release_rows(catalog_path, row, index)
 
-        self.validate_shell_helpers()
 
-        for warning in self.warnings:
-            print(f"warning: {warning}", file=sys.stderr)
         for error in self.errors:
             print(f"error: {error}", file=sys.stderr)
         if self.errors:
@@ -1128,20 +1082,5 @@ class Validator:
         return 0
 
 
-def parse_args(argv: Iterable[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--require-shellcheck",
-        action="store_true",
-        help="fail instead of warning when shellcheck is unavailable",
-    )
-    return parser.parse_args(list(argv))
-
-
-def main(argv: Iterable[str]) -> int:
-    args = parse_args(argv)
-    return Validator(require_shellcheck=args.require_shellcheck).validate()
-
-
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+    raise SystemExit(Validator().validate())

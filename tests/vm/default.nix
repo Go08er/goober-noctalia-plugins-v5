@@ -28,73 +28,6 @@ let
     ];
   };
 
-  fakeCurl = pkgs.writeShellApplication {
-    name = "curl";
-    text = ''
-      url=""
-      accept_json=0
-
-      for argument in "$@"; do
-        case "$argument" in
-          https://*) url="$argument" ;;
-          "Accept: application/json") accept_json=1 ;;
-        esac
-      done
-
-      printf '%s\n' "$url" >> /tmp/noctalia-vm-curl.log
-
-      # The unload check makes every Hydra request hang. Like a real curl
-      # process, a TERM ends the request and its sleeper.
-      if [[ -e /tmp/noctalia-vm-slow-curl && "$url" == https://hydra.nixos.org/* ]]; then
-        sleep 117 &
-        sleeper=$!
-        trap 'kill "$sleeper" 2>/dev/null || true; exit 143' TERM INT
-        wait "$sleeper" || true
-        exit 28
-      fi
-
-      case "$url" in
-        "https://channels.nixos.org/nixos-unstable/git-revision")
-          printf '%s\n' "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-          ;;
-        "https://hydra.nixos.org/jobset/nixos/unstable/evals")
-          if [[ "$accept_json" -eq 1 ]]; then
-            printf '%s\n' '{"evals":[{"id":4242,"jobsetevalinputs":{"nixpkgs":{"revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}]}'
-          else
-            printf '%s\n' '<a href="/eval/4242">evaluation 4242</a>'
-          fi
-          ;;
-        "https://hydra.nixos.org/eval/4242")
-          if [[ "$accept_json" -eq 1 ]]; then
-            printf '%s\n' '{"jobsetevalinputs":{"nixpkgs":{"revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}'
-          else
-            printf '%s\n' \
-              '<span>nixos-unstable.aaaaaaaaaaaa</span>' \
-              '<ul class="nav nav-tabs">' \
-              '<li>Queued Jobs (0)</li>' \
-              '<li>Still Succeeding Jobs (1)</li>' \
-              '<li>Still Failing Jobs (0)</li>' \
-              '<li>Newly Succeeding Jobs (0)</li>' \
-              '<li>Newly Failing Jobs (0)</li>' \
-              '<li>Aborted / Timed out Jobs (0)</li>' \
-              '<li>New Jobs (0)</li>' \
-              '<div class="tab-content">'
-          fi
-          ;;
-        "https://hydra.nixos.org/eval/4242/job/tested")
-          printf '%s\n' '{"id":9001,"finished":1,"buildstatus":0,"starttime":1,"nixname":"nixos-system.aaaaaaaaaaaa"}'
-          ;;
-        "https://hydra.nixos.org/build/9001/constituents")
-          printf '%s\n' '[{"finished":1,"buildstatus":0}]'
-          ;;
-        *)
-          printf 'VM fixture has no response for %s\n' "$url" >&2
-          exit 22
-          ;;
-      esac
-    '';
-  };
-
   fakeXdgOpen = pkgs.writeShellApplication {
     name = "xdg-open";
     text = ''
@@ -106,24 +39,16 @@ let
     '';
   };
 
-  pluginRuntimePackages = [
-    fakeCurl
+  noctaliaRuntimePackages = [
     fakeXdgOpen
     pkgs.bash
-    pkgs.jq
-    pkgs.perl
-    pkgs.gnugrep
-    pkgs.gawk
-    pkgs.gnused
     pkgs.coreutils
-    pkgs.util-linux
+    pkgs.git
   ];
-  noctaliaRuntimePackages = pluginRuntimePackages ++ [ pkgs.git ];
-  pluginRuntimePath = lib.makeBinPath pluginRuntimePackages;
 
   vmConfig = pkgs.writeText "noctalia-vm-config.toml" ''
     [shell]
-    offline_mode = true
+    offline_mode = false
     telemetry_enabled = false
     setup_wizard_enabled = false
     clipboard_enabled = false
@@ -214,6 +139,8 @@ pkgs.testers.runNixOSTest (
     nodes.machine =
       { pkgs, ... }:
       {
+        imports = [ ./fake-hydra.nix ];
+
         users.users.${testUser} = {
           isNormalUser = true;
           uid = 1000;
@@ -245,6 +172,7 @@ pkgs.testers.runNixOSTest (
           wantedBy = [ "multi-user.target" ];
           after = [
             "dbus.service"
+            "fake-hydra.service"
             "systemd-user-sessions.service"
           ];
           requires = [ "dbus.service" ];
@@ -281,7 +209,6 @@ pkgs.testers.runNixOSTest (
     testScript = ''
       import pathlib
       import shlex
-      from datetime import timedelta
 
       journal = "journalctl -u noctalia-vm-session.service -b --no-pager"
 
@@ -406,7 +333,7 @@ pkgs.testers.runNixOSTest (
       )
 
       plugin_list = noctalia_msg("plugins list")
-      assert "${pluginId} [${sourceName}] 0.4.3 enabled" in plugin_list
+      assert "${pluginId} [${sourceName}] 0.5.0 enabled" in plugin_list
       assert "incompatible" not in plugin_list
 
       assert noctalia_msg(
@@ -416,33 +343,22 @@ pkgs.testers.runNixOSTest (
           "plugin ${widgetId} all force-refresh"
       ).strip() == "ok: dispatched 2"
 
+      # The answer came over Noctalia's own HTTPS, naming the plugin, and is
+      # kept in the plugin's data folder.
       machine.wait_until_succeeds(
-          "grep -Fx 'https://hydra.nixos.org/eval/4242' "
-          "/tmp/noctalia-vm-curl.log"
+          "jq -e '.entry.evaluation.id == 4242' "
+          "${stateRoot}/state/noctalia/plugins/data/${pluginId}/state.json"
       )
-      # The helper ran to the end: it wrote its cache. A helper that stopped
-      # with "parent process exited" (--parent-pid "$PPID" naming a process
-      # that is not Noctalia's own child shell) never gets this far, and its
-      # stderr only reaches the widget, not the journal, so this is the proof
-      # that the host's command shape works with the parent watch.
-      machine.wait_until_succeeds(
-          "${pkgs.jq}/bin/jq -e '.entry.candidate.id == 4242' "
-          "${cacheRoot}/hydra-update-examiner/state.json"
+      machine.succeed(
+          "grep -F 'hydra.nixos.org/jobset/nixos/unstable/evals "
+          "hydra-update-examiner/0.5.0 (+https://github.com/Go08er/goober-noctalia-plugins-v5)' "
+          "/tmp/hydra-requests"
       )
       machine.wait_until_succeeds(
           noctalia_command("plugin ${widgetId} all open")
           + " | grep -Fx 'ok: dispatched 2' && "
           "grep -Fx 'https://hydra.nixos.org/jobset/nixos/unstable/evals' "
           "/tmp/noctalia-vm-xdg-open.log"
-      )
-
-      machine.succeed(
-          "runuser -u ${testUser} -- env PATH=${pluginRuntimePath} "
-          "bash ${materializedPluginRoot}/scripts/hydra-channel-progress "
-          "--channel nixos-unstable | "
-          "${lib.getExe pkgs.jq} -e "
-          "'.state == \"published-paused\" and "
-          ".presentationState == \"launched\" and .text == \"Launched\"'"
       )
 
       # The headless Sway backend has no physical pointer. Exercise the exact
@@ -548,14 +464,10 @@ pkgs.testers.runNixOSTest (
           "plugin ${widgetId} all force-refresh"
       ).strip() == "ok: dispatched 2"
       machine.wait_until_succeeds(
-          "test $(grep -Fc "
-          "'https://hydra.nixos.org/jobset/nixos/unstable/evals' "
-          "/tmp/noctalia-vm-curl.log) -ge 2"
+          "test $(grep -c 'nixos/unstable/evals' /tmp/hydra-requests) -ge 2"
       )
-      machine.fail(
-          "grep -F 'https://hydra.nixos.org/build/9001/constituents' "
-          "/tmp/noctalia-vm-curl.log"
-      )
+      # A published evaluation has no gate left to ask about.
+      machine.fail("grep -E '/job/|/build/' /tmp/hydra-requests")
 
       screenshot = "/tmp/noctalia-hydra-vm.png"
       machine.succeed(
@@ -660,62 +572,17 @@ pkgs.testers.runNixOSTest (
       ))
       assert empty_colors <= 2, f"glyph search did not clear its result: {empty_colors} colors"
 
-      # Noctalia cannot cancel runAsync work when a plugin unloads. Disable
-      # the plugin while its helper waits on a hung request, then take a
-      # process census. The host starts the command in a new process group
-      # inside Noctalia's session, so the census is that group plus every
-      # process in the helper's session that did not exist before the
-      # dispatch. (Only a process that left the session with setsid could
-      # escape it.)
-      lock = "${cacheRoot}/hydra-update-examiner/state.lock"
-      machine.fail("pgrep -u ${testUser} -f hydra-channel-progress")
-
-      def process_table() -> dict[str, tuple[str, str]]:
-          rows = machine.succeed("ps -e -o pid=,pgid=,sid=").split("\n")
-          return {row.split()[0]: (row.split()[1], row.split()[2]) for row in rows if row.strip()}
-
-      baseline = set(process_table())
-      machine.succeed("touch /tmp/noctalia-vm-slow-curl")
+      # Disabling the plugin while Hydra keeps it waiting ends quietly.
+      asked = machine.succeed("wc -l < /tmp/hydra-requests").strip()
+      machine.succeed("touch /tmp/hydra-slow")
       assert noctalia_msg(
           "plugin ${serviceId} all force-refresh"
       ).strip() == "ok: dispatched 1"
-      machine.wait_until_succeeds("pgrep -u ${testUser} -fx 'sleep 117'", timeout=30)
-      machine.fail(f"flock -n {lock} true")
-      table = process_table()
-      helper = machine.succeed("pgrep -u ${testUser} -o -f hydra-channel-progress").strip()
-      session = table[helper][1]
-      dispatched = {pid for pid, (_, sid) in table.items() if sid == session and pid not in baseline}
-      in_flight = set(machine.succeed(
-          "pgrep -u ${testUser} -f 'hydra-channel-progress|sleep 117'"
-      ).split())
-      assert in_flight <= dispatched, f"census {sorted(dispatched)} misses {in_flight}"
-      # Everything the dispatch started shares one process group, the one the
-      # host signals at its own timeout; no request runs in a group of its own.
-      groups = {table[pid][0] for pid in dispatched}
-      assert len(groups) == 1, f"dispatch {sorted(dispatched)} spans process groups {groups}"
-      census = (
-          "ps -e -o pid=,pgid=,sid= | awk "
-          f"-v group={groups.pop()} -v sid={session} "
-          f"-v baseline={shlex.quote(' '.join(sorted(baseline)))} "
-          "'BEGIN { n = split(baseline, b, \" \"); for (i = 1; i <= n; i++) old[b[i]] = 1 } "
-          "$2 == group || ($3 == sid && !($1 in old)) { print; found = 1 } "
-          "END { exit !found }'"
-      )
-      # A journal cursor keeps the stop proof tied to this disable.
-      cursor = machine.succeed(
-          f"{journal} -n 0 --show-cursor"
-      ).strip().rsplit("cursor: ", 1)[-1]
+      machine.wait_until_succeeds(f"test $(wc -l < /tmp/hydra-requests) -gt {asked}")
       assert noctalia_msg("plugins disable ${pluginId}").strip() == "ok"
-      machine.wait_until_succeeds(
-          f"{journal} --after-cursor={shlex.quote(cursor)} | grep -F -- "
-          + shlex.quote("stopping service '${serviceId}' (no longer active)"),
-          timeout=60,
-      )
-      # The host did not cancel the fetch: the dispatched processes still run.
-      machine.succeed(census)
-      machine.wait_until_fails(census, timeout=timedelta(seconds=70))
-      machine.succeed(f"flock -n {lock} true")
-      machine.succeed("rm /tmp/noctalia-vm-slow-curl")
+      wait_log("stopping service '${serviceId}' (no longer active)")
+      machine.succeed("rm /tmp/hydra-slow")
+      machine.sleep(1)
 
       logs = machine.succeed(journal)
       for forbidden in (

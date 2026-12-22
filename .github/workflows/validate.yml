@@ -40,13 +40,8 @@ jobs:
           unzip -q "${RUNNER_TEMP}/luau-ubuntu.zip" -d "${RUNNER_TEMP}/luau"
           echo "${RUNNER_TEMP}/luau" >> "${GITHUB_PATH}"
 
-      - name: Install ShellCheck
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes shellcheck
-
       - name: Validate source
         run: |
-          python3 tools/validate.py --require-shellcheck
-          python3 hydra-update-examiner/tests/test_request_budget.py
+          python3 tools/validate.py
+          python3 hydra-update-examiner/tests/test_hydra.py
           python3 wall-in-one/tests/test_thin_client.py

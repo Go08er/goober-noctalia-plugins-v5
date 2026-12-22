@@ -13,32 +13,16 @@ let
       (pluginRoot + "/wall-in-one")
     ];
   };
-  fakeCurl = pkgs.writeShellScriptBin "curl" ''
-    for argument in "$@"; do
-      case "$argument" in https://*) url="$argument" ;; esac
-    done
-    case "$url" in
-      */git-revision) printf '%s\n' aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
-      */evals) printf '%s\n' '<a href="/eval/4242">latest</a>' ;;
-      */eval/4242)
-        printf '%s\n' '<span>nixos-unstable.aaaaaaaaaaaa</span>' \
-          '<ul class="nav nav-tabs">' '<li>Still Succeeding Jobs (1)</li>' \
-          '<div class="tab-content">'
-        ;;
-      *) exit 22 ;;
-    esac
-  '';
   fakeWall = pkgs.writeShellScriptBin "wall-in-one" ''
     if [[ "$*" != "ctl status" ]]; then exit 64; fi
     printf '%s\n' '{"status_version":2,"playlist":"Theme fixture","source":"manual","playback_state":"playing","playlists":[],"schedule":{},"schedules":[],"displays":[],"taboo_entries":[]}'
   '';
   runtimePackages = [
-    fakeCurl fakeWall pkgs.bash pkgs.coreutils pkgs.jq
-    pkgs.perl pkgs.gnugrep pkgs.gawk pkgs.gnused pkgs.util-linux
+    fakeWall pkgs.bash pkgs.coreutils pkgs.gawk
   ];
   config = pkgs.writeText "noctalia-theme-vm-config.toml" ''
     [shell]
-    offline_mode = true
+    offline_mode = false
     telemetry_enabled = false
     setup_wizard_enabled = false
     clipboard_enabled = false
@@ -111,6 +95,7 @@ in
 pkgs.testers.runNixOSTest {
   name = "noctalia-plugin-theme-vm";
   nodes.machine = { pkgs, ... }: {
+    imports = [ ./fake-hydra.nix ];
     users.users.${testUser} = { isNormalUser = true; uid = 1000; home = "/home/${testUser}"; };
     services.dbus.enable = true;
     hardware.graphics.enable = true;
@@ -119,7 +104,7 @@ pkgs.testers.runNixOSTest {
     environment.systemPackages = [ noctaliaPackage pkgs.grim pkgs.jq ];
     systemd.services.noctalia-theme-vm-session = {
       wantedBy = [ "multi-user.target" ];
-      after = [ "dbus.service" "systemd-user-sessions.service" ];
+      after = [ "dbus.service" "fake-hydra.service" "systemd-user-sessions.service" ];
       requires = [ "dbus.service" ];
       path = [ pkgs.dbus pkgs.bash ];
       environment = {

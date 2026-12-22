@@ -22,7 +22,6 @@
     "gate_unresolved": "{gate} gate unresolved: {status}",
     "imminent": "imminent: channel gate passed; waiting for channel publication",
     "launched": "launched: latest visible eval is published; update now",
-    "waiting_eval": "waiting for eval completion",
     "waiting_gate": "waiting for {gate} gate: {status}"
   },
   "display_mode": {
@@ -36,14 +35,8 @@
     "constituents_failed": "Could not refresh blocker constituents for gate build {build}.",
     "constituents_invalid": "Could not parse blocker constituents for gate build {build}.",
     "eval_counts_invalid": "Found eval {eval}, but could not parse job counts.",
-    "eval_progress_failed": "Could not refresh Hydra evaluation #{eval} progress.",
     "gate_failed": "Could not refresh the {gate} gate for eval #{eval}.",
     "gate_invalid": "Could not parse the {gate} gate for eval #{eval}.",
-    "invalid_argument": "The Hydra helper was given an invalid option: {option}",
-    "missing_command": "Missing required command: {command}",
-    "no_cached_progress": "No cached progress is available for {channel}.",
-    "refresh_in_progress": "Another refresh is already in progress.",
-    "snapshot_incoherent": "No coherent Hydra progress snapshot was produced.",
     "stable_channel_unresolved": "Could not resolve the current stable NixOS channel from channels.nixos.org.",
     "unsupported_channel": "Unsupported channel: {channel}. Use nixos-unstable, nixos-unstable-small, nixos-stable, nixos-stable-small, nixos-YY.MM, nixos-YY.MM-small, or nixpkgs-unstable."
   },
@@ -59,8 +52,7 @@
     "queued": "Queued",
     "running": "Running",
     "succeeded": "Succeeded",
-    "timed_out": "Timed out",
-    "unknown": "unknown"
+    "timed_out": "Timed out"
   },
   "settings": {
     "channel": {
@@ -106,7 +98,6 @@
   "tooltip": {
     "blockers": "Gate blockers: {failed} failed, {pending} pending / {total}",
     "channel_revision": "Channel revision: {revision} (known)",
-    "channel_revision_unavailable": "Channel revision: {revision} (unavailable)",
     "eval": "Hydra eval: {project}:{jobset} #{eval}",
     "eval_revision": "Eval revision: {revision}",
     "failed": "Failed/aborted: {failed}",
@@ -117,18 +108,13 @@
     "unknown": "unknown"
   },
   "widget": {
-    "command_failed": "Hydra status command failed.",
-    "command_timed_out": "Hydra status command timed out.",
     "documentation_failed": "Could not open the plugin documentation.",
     "empty_custom_channel": "Choose an exact channel or select a channel preset.",
-    "invalid_json": "Hydra status command returned invalid JSON.",
     "last_known_age": "Last known status: {minutes} minute(s) old.",
     "loading": "Refreshing Hydra channel status...",
-    "missing_backend": "The Hydra helper is missing from this plugin.",
     "missing_dependency": "Missing required command: {command}",
     "not_fetched": "Hydra status has not been fetched yet.",
     "open_failed": "Could not open the Hydra page.",
-    "output_truncated": "Hydra status output exceeded the Noctalia capture limit.",
     "refresh_failed": "Refresh failed; showing the last successful result.",
     "title": "Hydra Update Examiner",
     "unavailable": "Hydra status unavailable.",
