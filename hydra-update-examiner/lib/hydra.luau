@@ -454,7 +454,7 @@ function M.read(entry, threshold, version)
     return {
         situation = if ready then "ready" else situation(entry, blockers, rest),
         ready = ready,
-        close = hot(entry, threshold),
+        close = hot(entry, threshold) and not M.published(entry),
         blocking = blockers,
         others = rest,
         channel = entry.channel,

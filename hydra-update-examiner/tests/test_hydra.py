@@ -406,6 +406,10 @@ Checked at 13:20.""")
             widget.update()
             equal(reads(barTree), "<server-spark> | 3") equal(find(barTree, "done").props.fill, "tertiary")
             vertical = true widget.update() equal(barTree.kind, "column")
+            web.revision["nixos-unstable"], web.counts = REVISION, { 157906, 2833, 0 }
+            files[INSTALLED] = "27.05.20261218.efeb377"
+            onIpc("force-refresh") equal(status().situation, "nothing")  -- at rest: not "nearly done"
+            equal(reads(barTree), "") equal(find(barTree, "done").props.fill, "primary")
         """)
 
     def test_the_panel_while_checking(self) -> None:
