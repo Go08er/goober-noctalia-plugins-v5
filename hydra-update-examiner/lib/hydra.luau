@@ -199,12 +199,17 @@ function M.check(saved, options, fetch, done)
         local gate, tries = entry.gate, entry.tries
         if gate.id == 0 then
             return finish()
-        elseif gate.finished and not force then
-            if gate.parts ~= nil or (tries.parts or 0) >= MAX_TRIES or not due(tries.partsAt, 15 * MINUTE, now) then
+        elseif gate.parts ~= nil and not force then
+            local waiting = #gate.parts.waiting
+            -- The gate fails with its first part, and the others go on.
+            local over = gate.finished and waiting == 0
+            -- More are waiting than Hydra has left: some have finished since.
+            local often = hot(entry, threshold) or waiting >= entry.evaluation.queued
+            if over or not due(gate.parts.checkedAt, if often then 15 * MINUTE else 6 * HOUR, now) then
                 return finish()
             end
-        elseif gate.parts ~= nil and not force then
-            if not due(gate.parts.checkedAt, if hot(entry, threshold) then 15 * MINUTE else 6 * HOUR, now) then
+        elseif gate.finished and not force then
+            if (tries.parts or 0) >= MAX_TRIES or not due(tries.partsAt, 15 * MINUTE, now) then
                 return finish()
             end
         end
@@ -303,13 +308,15 @@ function M.check(saved, options, fetch, done)
         if project == nil then
             return done(saved, "unsupported_channel", { channel = name })
         end
-        local passed = entry.gate ~= nil and entry.gate.status == "succeeded" and not M.published(entry)
-        if settled and not force and not due(entry.channelCheckedAt, if passed then MINUTE else 6 * HOUR, now) then
+        -- This is the answer itself, and 40 bytes from another server than Hydra.
+        if settled and not force and not due(entry.channelCheckedAt, MINUTE, now) then
             return evaluation()
         end
         ask(`https://channels.nixos.org/{name}/git-revision`, nil, function(body, status)
             if status == 404 and names[index + 1] ~= nil then
                 return revision(index + 1)
+            elseif status == 404 and saved == nil and #names == 1 then
+                return done(nil, "unsupported_channel", { channel = name })
             end
             local found = (body or ""):match("^(%x+)%s*$")
             if found == nil or #found ~= 40 then
@@ -406,8 +413,9 @@ function M.updateReady(entry, version)
         return false
     end
     local began = entry.evaluation.began or {}
-    local installedAt, channelAt = nil, began[entry.channelRevision]
+    local installedAt, oldest = nil, math.huge
     for revision, at in began do
+        oldest = math.min(oldest, at)
         if revision:sub(1, #installed) == installed then
             installedAt = at
         end
@@ -415,9 +423,10 @@ function M.updateReady(entry, version)
     local year, month, day = version:match("%.(%d%d%d%d)(%d%d)(%d%d)%.")
     if installedAt == nil and year ~= nil then
         -- Hydra never built it; it can be from any time of that day.
-        installedAt = os.time({ year = year, month = month, day = day }) + DAY
+        installedAt = os.time({ year = year, month = month, day = day, hour = 0 }) + DAY
     end
-    return installedAt == nil or channelAt == nil or installedAt < channelAt
+    -- A channel that isn't in the list has been where it is for longer.
+    return installedAt == nil or installedAt < (began[entry.channelRevision] or oldest)
 end
 
 local function situation(entry, blockers, rest)
@@ -445,7 +454,7 @@ function M.read(entry, threshold, version)
     return {
         situation = if ready then "ready" else situation(entry, blockers, rest),
         ready = ready,
-        close = hot(entry, threshold),
+        close = hot(entry, threshold) and not M.published(entry),
         blocking = blockers,
         others = rest,
         channel = entry.channel,

@@ -211,8 +211,10 @@ Checked at 13:20.""")
             equal(ready(NEW, "27.05.20261218.efeb377"), false)
             equal(ready(OLD, "27.05.20261218.efeb377"), false)          -- installed is ahead of the channel
             equal(ready(OLD, "27.05.20261220.1234567"), false)          -- not from this channel, but newer
+            equal(ready(NEW, "27.05.20261217.1234567"), true)           -- the channel's is from the next morning
             equal(ready(NEW, "27.05.20261210.1234567"), true)
-            equal(ready(OTHER, "27.05.20261216.23bf328"), true)         -- Hydra's list doesn't reach back that far
+            equal(ready(OTHER, "27.05.20261216.23bf328"), false)        -- the channel is behind all that Hydra lists
+            equal(ready(OTHER, "27.05.20261210.1234567"), true)
             equal(ready(NEW, "27.05.1234567"), true)
             equal(ready(NEW, "27.05.20261216.dirty"), nil)
             equal(ready(NEW, "27.05pre-git"), nil)
@@ -404,6 +406,10 @@ Checked at 13:20.""")
             widget.update()
             equal(reads(barTree), "<server-spark> | 3") equal(find(barTree, "done").props.fill, "tertiary")
             vertical = true widget.update() equal(barTree.kind, "column")
+            web.revision["nixos-unstable"], web.counts = REVISION, { 157906, 2833, 0 }
+            files[INSTALLED] = "27.05.20261218.efeb377"
+            onIpc("force-refresh") equal(status().situation, "nothing")  -- at rest: not "nearly done"
+            equal(reads(barTree), "") equal(find(barTree, "done").props.fill, "primary")
         """)
 
     def test_the_panel_while_checking(self) -> None:
@@ -424,17 +430,24 @@ Checked at 13:20.""")
         self.service("""
             since()
             wait(40) update() equal(since(), "")                         -- known for less than a minute
-            wait(30) update() equal(since(), "evals")
-            wait(3600) update() equal(since(), "evals gate parts")       -- close to the end: often
+            wait(30) update() equal(since(), "revision evals")
+            wait(3600) update() equal(since(), "revision evals gate parts")       -- close to the end: often
             web.counts = { 60000, 100, 100000 }
-            wait(3600) update() equal(since(), "evals")
-            wait(3600) update() equal(since(), "evals gate")
+            wait(3600) update() equal(since(), "revision evals")
+            wait(3600) update() equal(since(), "revision evals gate")
             wait(5 * 3600) update() equal(since(), "revision evals gate parts")
             wait(60) onIpc("refresh") equal(since(), "revision evals gate parts")
             wait(10) onIpc("refresh") equal(since(), "")                 -- the click cooldown
             onIpc("force-refresh") equal(since(), "revision evals gate parts")
             web.id = 1833041
-            wait(3600) update() equal(since(), "evals gate parts")
+            wait(3600) update() equal(since(), "revision evals gate parts")
+        """)
+
+    def test_an_update_nobody_saw_pass(self) -> None:
+        # The computer was off while the blockers passed and the channel moved.
+        self.service("""
+            wait(3 * 3600) web.revision["nixos-unstable"] = REVISION
+            load() equal(status().situation, "ready")
         """)
 
     def test_a_published_update_rests(self) -> None:
@@ -443,10 +456,10 @@ Checked at 13:20.""")
             wait(3600) update()
             equal(status().situation, "leaving")
             since() web.revision["nixos-unstable"] = REVISION
-            wait(61) update() equal(since(), "revision")                 -- passed: watch the channel
+            wait(61) update() equal(since(), "revision")                 -- Hydra was asked a minute ago
             equal(status().situation, "ready") equal(status().blocking.total, 207)
-            wait(240) update() equal(since(), "evals")
-            wait(3600) update() equal(since(), "evals")
+            wait(240) update() equal(since(), "revision evals")
+            wait(3600) update() equal(since(), "revision evals")
         """)
 
     def test_a_finished_gate_is_looked_at_again_three_times(self) -> None:
@@ -467,6 +480,29 @@ Checked at 13:20.""")
             end
             equal(table.concat(seen, " "), "2 6 14")                     -- failed looks count too
         """, "web.gate.finished, web.gate.buildstatus = 1, 1")
+
+    def test_fewer_builds_left_than_blockers_known_to_wait(self) -> None:
+        self.hue("""
+            assert(reads(panelTree):find("Blocking | 22 of 62 | 40 left | Non-blocking | 39 of 49 | 10 left", 1, true))
+            web.counts, web.parts = { 98, 1, 13 }, { ok = 52, waiting = 10 }
+            since() wait(3600) update() equal(since(), "revision evals parts")
+            assert(reads(panelTree):find("Blocking | 52 of 62 | 10 left | Non-blocking | 47 of 49 | 2 left", 1, true))
+        """, "web.counts, web.parts = { 60, 1, 51 }, { ok = 22, waiting = 40 }")
+
+    def test_blockers_go_on_after_one_has_failed(self) -> None:
+        self.hue("""
+            assert(reads(panelTree):find("Blocking | 150 of 207 | 1 failed | Non-blocking | 101,848 of 160,531 | 58,683 left", 1, true))
+            web.counts, web.parts = { 157800, 2900, 39 }, { ok = 190, failed = 3, waiting = 14 }
+            since() wait(3600) update() equal(since(), "revision evals parts")
+            assert(reads(panelTree):find("3 blockers failed", 1, true))
+            assert(reads(panelTree):find("Blocking | 190 of 207 | 3 failed | Non-blocking | 160,506 of 160,531 | 25 left", 1, true))
+            web.parts = { ok = 204, failed = 3 }
+            wait(3600) update() since()
+            for _ = 1, 9 do wait(3600) update() assert(not since():find("parts")) end
+        """, """
+            web.gate.finished, web.gate.buildstatus = 1, 2
+            web.counts, web.parts = { 100000, 2000, 58739 }, { ok = 150, failed = 1, waiting = 56 }
+        """)
 
     def test_missing_parts_of_a_finished_gate(self) -> None:
         for reply in ("web.down.parts = true", "web.parts = {}", "web.parts = '<html>'"):
@@ -550,7 +586,11 @@ Checked at 13:20.""")
             onConfigChanged()
             equal(status().situation, "no_channel") equal(status().problem, "No exact channel is set.")
             equal(since(), "")
+            config.custom_channel = "nixos-27.11"                        -- a good name, but there is none yet
+            onConfigChanged() equal(status().situation, "no_channel") equal(status().offline, false)
             config.channel_preset = "nixos-unstable" onConfigChanged() equal(status().situation, "waiting")
+            web.revision["nixos-unstable"] = nil                         -- one that was there is only out of reach
+            wait(3600) update() equal(status().situation, "waiting") equal(status().offline, true)
         """)
 
     def test_stable_channels(self) -> None:
@@ -561,7 +601,7 @@ Checked at 13:20.""")
             wait(18 * 3600) update()                                     -- the new release, a day later
             equal(status().channel, "nixos-26.11") equal(since(), "revision evals gate parts")
             year, month = 2027, 5
-            wait(3600) update() equal(since(), "evals gate parts")
+            wait(3600) update() equal(since(), "revision evals gate parts")
             web.down.revision = true
             wait(24 * 3600) update() equal(status().channel, "nixos-26.11") equal(status().offline, true)
         """, "config.channel_preset = 'nixos-stable' web.revision['nixos-26.05'] = OLDER")
@@ -572,7 +612,7 @@ Checked at 13:20.""")
             assert(status().problem:find("Could not find the current stable", 1, true)) equal(since(), "revision revision revision")
         """, "config.channel_preset = 'nixos-stable'")
 
-    def test_failed_checks_wait_longer(self) -> None:
+    def test_failed_checks_are_tried_again(self) -> None:
         self.service("""
             local function fail(kind)
                 web.down.evals = true
@@ -581,13 +621,24 @@ Checked at 13:20.""")
                 return intervals[#intervals] / 60000
             end
             equal(intervals[1], 600000)
-            equal(fail(), 20) equal(fail("refresh"), 20) equal(fail(), 40) equal(fail(), 60) equal(fail(), 60)
+            equal(fail(), 2) equal(fail("refresh"), 2) equal(fail(), 4) equal(fail(), 8) equal(fail(), 16)
+            equal(fail(), 32) equal(fail(), 60) equal(fail(), 60)
+            for _ = 1, 1100 do fail() end equal(fail(), 60)              -- 2 ^ 1100 is no number any more
             web.down.evals = nil
             wait(3600) onIpc("refresh") equal(intervals[#intervals], 600000)
-            fail() config.close_threshold = 80 onConfigChanged() equal(intervals[#intervals], 600000)
+            equal(fail("refresh"), 2)
+            web.down.evals = nil
+            config.close_threshold = 80 onConfigChanged() equal(intervals[#intervals], 600000)
             config.refresh_interval_minutes = 1440
-            onConfigChanged() equal(fail(), 1440)
+            onConfigChanged() for _ = 1, 9 do fail() end equal(fail(), 1024) equal(fail(), 1440)
         """, "config.refresh_interval_minutes = 10")
+        # Wi-Fi that comes up after the login: the first check counts too.
+        self.service("""
+            equal(status().offline, true) equal(intervals[#intervals], 120000)
+            web.down = {}
+            wait(120) update()
+            equal(status().offline, false) equal(intervals[#intervals], 3600000)
+        """, "web.down = { revision = true, evals = true }")
 
     def test_refresh_during_a_check(self) -> None:
         self.service("""
@@ -596,10 +647,10 @@ Checked at 13:20.""")
             end
             start(update)
             onIpc("refresh") onIpc("refresh") release()                  -- refused: inside the cooldown
-            equal(since(), "evals gate parts") equal(status().loading, false)
+            equal(since(), "revision evals gate parts") equal(status().loading, false)
             start(update)
             wait(31) onIpc("refresh") onIpc("refresh") release()
-            equal(since(), "evals gate parts revision evals gate parts")
+            equal(since(), "revision evals gate parts revision evals gate parts")
             start(function() onIpc("refresh") end)
             wait(31) onIpc("refresh") release()
             equal(since(), "revision evals gate parts")                  -- one refresh serves both
@@ -611,6 +662,14 @@ Checked at 13:20.""")
             equal(status().channel, "nixos-unstable-small")
             equal(since(), "revision evals gate parts revision evals gate parts")
         """)
+
+    def test_refresh_right_after_a_failure(self) -> None:
+        self.service("""
+            equal(status().offline, true)
+            web.down.revision = nil                                      -- the network is up a moment after the login
+            wait(5) onIpc("refresh") equal(status().situation, "waiting") equal(status().offline, false)
+            since() wait(5) onIpc("refresh") equal(since(), "")
+        """, "web.down.revision = true")
 
     def test_opening_hydra(self) -> None:
         self.service("""
