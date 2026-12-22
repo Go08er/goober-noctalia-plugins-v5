@@ -468,6 +468,21 @@ Checked at 13:20.""")
             equal(table.concat(seen, " "), "2 6 14")                     -- failed looks count too
         """, "web.gate.finished, web.gate.buildstatus = 1, 1")
 
+    def test_blockers_go_on_after_one_has_failed(self) -> None:
+        self.hue("""
+            assert(reads(panelTree):find("Blocking | 150 of 207 | 1 failed | Non-blocking | 101,848 of 160,531 | 58,683 left", 1, true))
+            web.counts, web.parts = { 157800, 2900, 39 }, { ok = 190, failed = 3, waiting = 14 }
+            since() wait(3600) update() equal(since(), "evals parts")
+            assert(reads(panelTree):find("3 blockers failed", 1, true))
+            assert(reads(panelTree):find("Blocking | 190 of 207 | 3 failed | Non-blocking | 160,506 of 160,531 | 25 left", 1, true))
+            web.parts = { ok = 204, failed = 3 }
+            wait(3600) update() since()
+            for _ = 1, 9 do wait(3600) update() assert(not since():find("parts")) end
+        """, """
+            web.gate.finished, web.gate.buildstatus = 1, 2
+            web.counts, web.parts = { 100000, 2000, 58739 }, { ok = 150, failed = 1, waiting = 56 }
+        """)
+
     def test_missing_parts_of_a_finished_gate(self) -> None:
         for reply in ("web.down.parts = true", "web.parts = {}", "web.parts = '<html>'"):
             with self.subTest(reply):

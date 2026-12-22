@@ -199,12 +199,14 @@ function M.check(saved, options, fetch, done)
         local gate, tries = entry.gate, entry.tries
         if gate.id == 0 then
             return finish()
-        elseif gate.finished and not force then
-            if gate.parts ~= nil or (tries.parts or 0) >= MAX_TRIES or not due(tries.partsAt, 15 * MINUTE, now) then
+        elseif gate.parts ~= nil and not force then
+            -- The gate fails with its first part, and the others go on.
+            local over = gate.finished and #gate.parts.waiting == 0
+            if over or not due(gate.parts.checkedAt, if hot(entry, threshold) then 15 * MINUTE else 6 * HOUR, now) then
                 return finish()
             end
-        elseif gate.parts ~= nil and not force then
-            if not due(gate.parts.checkedAt, if hot(entry, threshold) then 15 * MINUTE else 6 * HOUR, now) then
+        elseif gate.finished and not force then
+            if (tries.parts or 0) >= MAX_TRIES or not due(tries.partsAt, 15 * MINUTE, now) then
                 return finish()
             end
         end
