@@ -2,7 +2,7 @@
 
 All notable staging changes will be recorded here.
 
-## Unreleased
+## 2026-12-22 — HUE 0.5.0
 
 ### Hydra Update Examiner 0.5.0
 
