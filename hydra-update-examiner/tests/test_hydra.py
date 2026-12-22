@@ -139,7 +139,7 @@ class Hue(unittest.TestCase):
             "web.gate = nil": (
                 "Up to date", "The next version is being built.", "not known yet", "247 left", ""),
             "files[INSTALLED] = nil web.parts = { ok = 150, waiting = 57 }": (
-                "Installed version unknown", "The next version is being built.",
+                "Version unknown", "The next version is being built.",
                 "150 of 207 | 57 left", "160,342 of 160,531 | 189 left", "57"),
             "web.down.revision = true": (
                 "Can't reach Hydra", "HUE will try again by itself.", "not known yet", "not known yet", "<cloud-off>"),
@@ -178,7 +178,7 @@ Channel: nixos-unstable
 Installed: 27.05.20261216.23bf328
 Checked at 13:20.""")
         self.assertEqual(self.hue("print(barTooltip)", "web.gate = nil files[INSTALLED] = nil").strip(), """\
-Installed version unknown
+Version unknown
 The next version is being built.
 Blocking: not known yet
 Non-blocking: 247 left
