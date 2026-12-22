@@ -308,8 +308,8 @@ function M.check(saved, options, fetch, done)
         if project == nil then
             return done(saved, "unsupported_channel", { channel = name })
         end
-        local passed = entry.gate ~= nil and entry.gate.status == "succeeded" and not M.published(entry)
-        if settled and not force and not due(entry.channelCheckedAt, if passed then MINUTE else 6 * HOUR, now) then
+        -- This is the answer itself, and 40 bytes from another server than Hydra.
+        if settled and not force and not due(entry.channelCheckedAt, MINUTE, now) then
             return evaluation()
         end
         ask(`https://channels.nixos.org/{name}/git-revision`, nil, function(body, status)

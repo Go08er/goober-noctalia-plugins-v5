@@ -424,17 +424,24 @@ Checked at 13:20.""")
         self.service("""
             since()
             wait(40) update() equal(since(), "")                         -- known for less than a minute
-            wait(30) update() equal(since(), "evals")
-            wait(3600) update() equal(since(), "evals gate parts")       -- close to the end: often
+            wait(30) update() equal(since(), "revision evals")
+            wait(3600) update() equal(since(), "revision evals gate parts")       -- close to the end: often
             web.counts = { 60000, 100, 100000 }
-            wait(3600) update() equal(since(), "evals")
-            wait(3600) update() equal(since(), "evals gate")
+            wait(3600) update() equal(since(), "revision evals")
+            wait(3600) update() equal(since(), "revision evals gate")
             wait(5 * 3600) update() equal(since(), "revision evals gate parts")
             wait(60) onIpc("refresh") equal(since(), "revision evals gate parts")
             wait(10) onIpc("refresh") equal(since(), "")                 -- the click cooldown
             onIpc("force-refresh") equal(since(), "revision evals gate parts")
             web.id = 1833041
-            wait(3600) update() equal(since(), "evals gate parts")
+            wait(3600) update() equal(since(), "revision evals gate parts")
+        """)
+
+    def test_an_update_nobody_saw_pass(self) -> None:
+        # The computer was off while the blockers passed and the channel moved.
+        self.service("""
+            wait(3 * 3600) web.revision["nixos-unstable"] = REVISION
+            load() equal(status().situation, "ready")
         """)
 
     def test_a_published_update_rests(self) -> None:
@@ -443,10 +450,10 @@ Checked at 13:20.""")
             wait(3600) update()
             equal(status().situation, "leaving")
             since() web.revision["nixos-unstable"] = REVISION
-            wait(61) update() equal(since(), "revision")                 -- passed: watch the channel
+            wait(61) update() equal(since(), "revision")                 -- Hydra was asked a minute ago
             equal(status().situation, "ready") equal(status().blocking.total, 207)
-            wait(240) update() equal(since(), "evals")
-            wait(3600) update() equal(since(), "evals")
+            wait(240) update() equal(since(), "revision evals")
+            wait(3600) update() equal(since(), "revision evals")
         """)
 
     def test_a_finished_gate_is_looked_at_again_three_times(self) -> None:
@@ -472,7 +479,7 @@ Checked at 13:20.""")
         self.hue("""
             assert(reads(panelTree):find("Blocking | 22 of 62 | 40 left | Non-blocking | 39 of 49 | 10 left", 1, true))
             web.counts, web.parts = { 98, 1, 13 }, { ok = 52, waiting = 10 }
-            since() wait(3600) update() equal(since(), "evals parts")
+            since() wait(3600) update() equal(since(), "revision evals parts")
             assert(reads(panelTree):find("Blocking | 52 of 62 | 10 left | Non-blocking | 47 of 49 | 2 left", 1, true))
         """, "web.counts, web.parts = { 60, 1, 51 }, { ok = 22, waiting = 40 }")
 
@@ -480,7 +487,7 @@ Checked at 13:20.""")
         self.hue("""
             assert(reads(panelTree):find("Blocking | 150 of 207 | 1 failed | Non-blocking | 101,848 of 160,531 | 58,683 left", 1, true))
             web.counts, web.parts = { 157800, 2900, 39 }, { ok = 190, failed = 3, waiting = 14 }
-            since() wait(3600) update() equal(since(), "evals parts")
+            since() wait(3600) update() equal(since(), "revision evals parts")
             assert(reads(panelTree):find("3 blockers failed", 1, true))
             assert(reads(panelTree):find("Blocking | 190 of 207 | 3 failed | Non-blocking | 160,506 of 160,531 | 25 left", 1, true))
             web.parts = { ok = 204, failed = 3 }
@@ -584,7 +591,7 @@ Checked at 13:20.""")
             wait(18 * 3600) update()                                     -- the new release, a day later
             equal(status().channel, "nixos-26.11") equal(since(), "revision evals gate parts")
             year, month = 2027, 5
-            wait(3600) update() equal(since(), "evals gate parts")
+            wait(3600) update() equal(since(), "revision evals gate parts")
             web.down.revision = true
             wait(24 * 3600) update() equal(status().channel, "nixos-26.11") equal(status().offline, true)
         """, "config.channel_preset = 'nixos-stable' web.revision['nixos-26.05'] = OLDER")
@@ -619,10 +626,10 @@ Checked at 13:20.""")
             end
             start(update)
             onIpc("refresh") onIpc("refresh") release()                  -- refused: inside the cooldown
-            equal(since(), "evals gate parts") equal(status().loading, false)
+            equal(since(), "revision evals gate parts") equal(status().loading, false)
             start(update)
             wait(31) onIpc("refresh") onIpc("refresh") release()
-            equal(since(), "evals gate parts revision evals gate parts")
+            equal(since(), "revision evals gate parts revision evals gate parts")
             start(function() onIpc("refresh") end)
             wait(31) onIpc("refresh") release()
             equal(since(), "revision evals gate parts")                  -- one refresh serves both
