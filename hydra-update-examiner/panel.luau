@@ -1,95 +1,120 @@
 --!nonstrict
--- Native v5 replacement for the v4 widget's right-click context menu.
+-- Can I update, and if not yet, what is left? Two bars, what they say in
+-- words, and three jobs.
 
-local STATUS_KEY = "hydra_status"
-local COMMAND_KEY = "hydra_command"
-local DOCUMENTATION_URL = "https://github.com/Go08er/goober-noctalia-plugins-v5/tree/main/hydra-update-examiner#readme"
+local bar = require("./lib/bar.luau")
+local jobs = require("./lib/jobs.luau")
+local words = require("./lib/words.luau")
 
-local commandSequence = 0
-local status = nil
+local STATUS_KEY = "hue_status"
+local WIDTH = 394
+local QUIET, FAINT = "on_surface/0.78", "on_surface/0.2"
 
-local function shellQuote(value)
-    return "'" .. tostring(value):gsub("'", "'\"'\"'") .. "'"
+local status = words.NOTHING_YET
+local open = false
+local glides = {}
+
+local function quiet(text, props)
+    props.text, props.fontSize, props.color = text, props.fontSize or 13, props.color or QUIET
+    return ui.label(props)
 end
 
-local function send(action)
-    local previous = noctalia.state.get(COMMAND_KEY)
-    local previousSequence = if type(previous) == "table" then tonumber(previous.sequence) or 0 else 0
-    commandSequence = math.max(commandSequence, previousSequence) + 1
-    noctalia.state.set(COMMAND_KEY, {
-        action = action,
-        producer = "actions-panel",
-        sequence = commandSequence,
+-- What is left, what failed, or a check mark.
+local function right(part, color)
+    local text
+    if part.failed > 0 then
+        text = noctalia.tr("panel.failed", { count = words.number(part.failed) })
+    elseif part.left == 0 then
+        return ui.glyph({ key = "check", name = "check", size = 18, color = color, translateY = -2 })
+    elseif part.left ~= nil then
+        text = noctalia.tr("panel.left", { count = words.number(part.left) })
+    end
+    return ui.label({ key = "right", text = text or "", fontSize = 14, fontWeight = "bold" })
+end
+
+local function section(name, part, count, height)
+    local look = { done = if status.offline then "on_surface/0.5" else "primary", left = FAINT, failed = "error" }
+    local graph, moving = bar.draw(part, { width = WIDTH, height = height, gap = 6 }, look, glides[name])
+    return ui.column({ key = name, gap = 7 }, {
+        ui.row({ key = "words", gap = 6, align = "end", height = 20 }, {
+            ui.label({ text = noctalia.tr("panel." .. name), fontSize = 14, fontWeight = "bold" }),
+            quiet(count, { fontSize = 12, flexGrow = 1, maxLines = 1, translateY = -1 }),
+            right(part, look.done),
+        }),
+        graph,
+    }),
+        moving
+end
+
+local function job(one, onClick)
+    local ready = one == jobs.UPDATE and status.ready
+    -- Quieter, but it still works: the user's command may update more than NixOS.
+    local idle = one == jobs.UPDATE and not status.ready
+    return ui.row({
+        key = one.name,
+        flexGrow = 1,
+        radius = 8,
+        fill = if ready then "surface/0" elseif idle then "on_surface/0.04" else "on_surface/0.08",
+    }, {
+        ui.button({
+            text = noctalia.tr("jobs." .. one.name),
+            glyph = one.glyph,
+            height = 38,
+            flexGrow = 1,
+            opacity = if idle then 0.8 else 1,
+            variant = if ready then "primary" else "ghost",
+            onClick = onClick,
+            tooltip = jobs.describe(one, status),
+        }),
     })
 end
 
-local function presentationFor(state)
-    if state == "launched" then
-        return "rocket", "primary"
-    elseif state == "close" then
-        return "server-spark", "tertiary"
-    elseif state == "stalled" or state == "stale" or state == "error" then
-        return "server-off", "error"
-    end
-    return "server-bolt", "secondary"
-end
-
-local function presentationText(state, text)
-    -- A stale payload may retain last-good text in shared state (and the
-    -- widget's tooltip), but this panel has no tooltip; stale/error labels must
-    -- agree with error chrome. `stalled` shares that chrome but is a live
-    -- blocked-gate observation, so keep its real readiness percentage. `ERR`
-    -- is the service's own fixed, untranslated token.
-    if state == "stale" or state == "error" then
-        return "ERR"
-    end
-    return tostring(text or "HYD")
+local function small(glyph, tooltip, onClick, enabled)
+    return ui.button({
+        glyph = glyph,
+        tooltip = tooltip,
+        onClick = onClick,
+        enabled = enabled,
+        variant = "ghost",
+        controlSize = "sm",
+        glyphSize = 17,
+    })
 end
 
 local function render()
-    local current = if type(status) == "table"
-        then status
-        else {
-            state = "idle",
-            text = "HYD",
-        }
-    local state = tostring(current.state or "idle")
-    local glyph, color = presentationFor(state)
-    if current.loading then
-        glyph = "refresh"
-    end
-
-    panel.render(ui.column({ gap = 8, padding = 12, align = "stretch" }, {
-        ui.row({ gap = 8, align = "center" }, {
-            ui.glyph({ name = tostring(glyph or "server-bolt"), color = tostring(color or "on_surface") }),
-            ui.column({ gap = 1, flexGrow = 1 }, {
-                ui.label({ text = noctalia.tr("actions.title"), fontSize = 15, fontWeight = "bold" }),
-                ui.label({
-                    text = presentationText(state, current.text),
-                    color = tostring(color or "on_surface_variant"),
-                    fontSize = 12,
-                }),
+    local title, more = words.headline(status)
+    local checked = words.checkedLine(status)
+    local again = noctalia.tr("panel.again") .. (if checked ~= nil then " " .. checked else "")
+    local blocking, blockingMoves =
+        section("blocking", status.blocking, words.count(status.blocking, noctalia.tr("count.passed")), 14)
+    local others, othersMove =
+        section("others", status.others, words.count(status.others, noctalia.tr("count.finished")), 7)
+    panel.render(ui.column({ gap = 14, flexGrow = 1, justify = "space_between" }, {
+        ui.column({ gap = 0 }, {
+            ui.row({ align = "center" }, {
+                ui.label({ text = title, fontSize = 22, fontWeight = "bold", flexGrow = 1, maxLines = 1 }),
+                small("refresh", again, "onRefresh", not status.loading),
+                small("external-link", noctalia.tr("panel.open_hydra"), "onOpenHydra"),
+                small("settings", noctalia.tr("panel.settings"), "onOpenSettings"),
             }),
-            ui.button({ glyph = "close", variant = "ghost", onClick = "onClosePanel" }),
+            quiet(more, { maxLines = 1, maxWidth = WIDTH, color = "on_surface/0.92" }),
         }),
-        ui.separator(),
-        ui.button({ text = noctalia.tr("actions.refresh"), glyph = "refresh", onClick = "onRefresh" }),
-        ui.button({ text = noctalia.tr("actions.open_hydra"), glyph = "external-link", onClick = "onOpenHydra" }),
-        ui.button({ text = noctalia.tr("actions.settings"), glyph = "settings", onClick = "onOpenSettings" }),
-        ui.button({
-            text = noctalia.tr("actions.documentation"),
-            glyph = "book-2",
-            onClick = "onOpenDocumentation",
+        blocking,
+        others,
+        ui.row({ gap = 8 }, {
+            job(jobs.UPDATE, "onUpdate"),
+            job(jobs.CLEAN, "onClean"),
+            job(jobs.OPTIMIZE, "onOptimize"),
         }),
     }))
+    panel.setNeedsFrameTick(blockingMoves or othersMove)
 end
 
-function onClosePanel()
-    panel.close()
+local function send(action)
+    noctalia.state.set("hydra_command", action)
 end
 
 function onRefresh()
-    panel.close()
     send("refresh")
 end
 
@@ -103,48 +128,40 @@ function onOpenSettings()
     noctalia.openSettings()
 end
 
-function onDocumentationResult(result)
-    if type(result) ~= "table" or result.timedOut or result.exitCode ~= 0 then
-        noctalia.notifyError(noctalia.tr("widget.title"), noctalia.tr("widget.documentation_failed"))
-    end
-end
-
-function onOpenDocumentation()
+function onUpdate()
     panel.close()
-    if not noctalia.commandExists("xdg-open") then
-        noctalia.notifyError(
-            noctalia.tr("widget.title"),
-            noctalia.tr("widget.missing_dependency", { command = "xdg-open" })
-        )
-        return
-    end
-    if not noctalia.runAsync("xdg-open " .. shellQuote(DOCUMENTATION_URL), onDocumentationResult, 15000) then
-        noctalia.notifyError(noctalia.tr("widget.title"), noctalia.tr("widget.documentation_failed"))
-    end
+    jobs.run(jobs.UPDATE)
 end
 
-function onOpen(_context)
-    status = noctalia.state.get(STATUS_KEY)
+function onClean()
+    panel.close()
+    jobs.run(jobs.CLEAN)
+end
+
+function onOptimize()
+    panel.close()
+    jobs.run(jobs.OPTIMIZE)
+end
+
+function onFrameTick()
     render()
 end
 
-function onIpc(event, _payload)
-    if event == "refresh" then
-        onRefresh()
-    elseif event == "open" then
-        onOpenHydra()
-    elseif event == "settings" then
-        onOpenSettings()
-    elseif event == "documentation" then
-        onOpenDocumentation()
-    else
-        noctalia.log("hydra-update-examiner actions panel: unknown command '" .. tostring(event) .. "'")
-    end
+function onOpen()
+    open = true
+    glides = { blocking = bar.glide(), others = bar.glide() }
+    status = noctalia.state.get(STATUS_KEY) or words.NOTHING_YET
+    render()
+    send("status") -- the installed version can have changed
 end
 
-noctalia.state.watch(STATUS_KEY, function(nextStatus)
-    status = nextStatus
-    render()
+function onClose()
+    open = false
+end
+
+noctalia.state.watch(STATUS_KEY, function(new)
+    status = new
+    if open then
+        render()
+    end
 end)
-status = noctalia.state.get(STATUS_KEY)
-render()

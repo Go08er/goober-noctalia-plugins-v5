@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""HUE's service and its Hydra module on a stand-in host. Never asks Hydra."""
+"""HUE on a stand-in host: service, panel and widget together. Never asks Hydra."""
 
 from __future__ import annotations
 
@@ -9,14 +9,17 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
+import tomllib
 import unittest
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parents[1]
-MODULE = (PLUGIN / "lib/hydra.luau").read_text(encoding="utf-8")
-SERVICE = (PLUGIN / "service.luau").read_text(encoding="utf-8")
 HOST = (PLUGIN / "tests/host.luau").read_text(encoding="utf-8")
 EVALS = (PLUGIN / "tests/fixtures/evals.html").read_text(encoding="utf-8")
+SOURCES = {path.relative_to(PLUGIN).as_posix(): path.read_text(encoding="utf-8") for path in PLUGIN.glob("**/*.luau")}
+MANIFEST = tomllib.loads((PLUGIN / "plugin.toml").read_text(encoding="utf-8"))
+CLEAN = next(one["default"] for one in MANIFEST["setting"] if one["key"] == "clean_command")
 
 
 def texts() -> dict[str, str]:
@@ -40,7 +43,14 @@ class Hue(unittest.TestCase):
         if luau is None:
             self.fail("the standalone luau runtime is not on PATH")
         table = "{" + ",".join(f"[{json.dumps(k)}]={quoted(v)}" for k, v in texts().items()) + "}"
-        prelude = f"local EVALS = {quoted(EVALS)}\nlocal TEXTS = {table}\n{HOST}"
+        modules = "\n".join(
+            f'modules["./{name}"] = (function()\n{SOURCES[name]}\nend)()'
+            for name in ("lib/hydra.luau", "lib/words.luau", "lib/bar.luau", "lib/jobs.luau")
+        )
+        prelude = (
+            f"local EVALS, CLEAN = {quoted(EVALS)}, {json.dumps(CLEAN)}\nlocal TEXTS = {table}\n{HOST}\n"
+            f"local modules = {{}}\nlocal function require(path) return modules[path] end\n{modules}\n"
+        )
         with tempfile.TemporaryDirectory() as folder:
             script = Path(folder) / "test.luau"
             script.write_text("\n".join((prelude, *parts)), encoding="utf-8")
@@ -50,47 +60,365 @@ class Hue(unittest.TestCase):
 
     def service(self, checks: str, before: str = "") -> str:
         """Run `checks` after the service has loaded; `before` sets the scene."""
-        load = (
-            f"local function load()\nlocal hydra = (function()\n{MODULE}\nend)()\n"
-            f"local function require() return hydra end\n{SERVICE}\nend\n"
+        return self.run_luau(before, f"local function load()\n{SOURCES['service.luau']}\nend\nload()", checks)
+
+    def hue(self, checks: str, before: str = "") -> str:
+        """The same with a widget and an open panel."""
+        shown = (
+            f"local widget = entry(function()\n{SOURCES['widget.luau']}\nend)\n"
+            f"local actions = entry(function()\n{SOURCES['panel.luau']}\nend)\n"
+            "local function openPanel() panelOpen = true actions.onOpen() end\nopenPanel()\n"
         )
-        return self.run_luau(before, load, "load()", checks)
+        return self.service(shown + checks, before)
 
     def test_the_first_check(self) -> None:
         self.service("""
             equal(since(), "revision evals gate parts")
             local now = status()
-            equal(now.state, "close")
-            equal(now.text, "98%")
-            equal(now.facts.pending, 247)
-            equal(now.facts.total, 160739)
-            equal(now.facts.progress, "99.8")
-            equal(now.facts.evalStartedAt, 1797583670)
-            equal(#now.facts.gateWaiting, 3)
-            equal(now.facts.gateWaiting[1].job, "job205")
-            equal(now.loading, false)
-            equal(now.updated_at, "at 1797600000")
+            equal(now.situation, "waiting") equal(now.ready, false) equal(now.close, true)
+            equal(now.loading, false) equal(now.offline, false)
+            equal(now.time, "13:20") equal(now.day, nil) equal(now.version, "27.05.20261216.23bf328")
             for _, one in headers do
                 assert(one:find("User-Agent: hydra-update-examiner/9.8.7 (+https://github.com/Go08er/goober-noctalia-plugins-v5)", 1, true))
             end
         """)
 
-    def test_the_tooltip(self) -> None:
-        output = self.service("print(status().tooltip)")
-        self.assertEqual(output.strip(), """\
-nixos-unstable: 98%
-waiting for tested gate: Running
+    def test_counting(self) -> None:
+        # Of the 160,739 builds 207 are blockers and one is the job that waits for them.
+        self.service("""
+            local function counts(part) return `{part.done} {part.left} {part.failed} {part.total}` end
+            equal(counts(status().blocking), "204 3 0 207")
+            equal(counts(status().others), "160288 243 0 160531")        -- 247 minus the 3 and the job itself
+            web.parts = { ok = 190, failed = 2, waiting = 15 }
+            onIpc("force-refresh")
+            equal(counts(status().blocking), "190 15 2 207")
+            equal(counts(status().others), "160300 231 0 160531")
+            web.gate.finished, web.gate.buildstatus, web.parts = 1, 0, { ok = 207 }
+            onIpc("force-refresh")
+            equal(counts(status().blocking), "207 0 0 207")
+            equal(counts(status().others), "160284 247 0 160531")
+            web.gate = nil                                               -- no such job yet: blockers unknown
+            onIpc("force-refresh")
+            equal(counts(status().blocking), "nil nil 0 nil")
+            equal(counts(status().others), "nil 247 0 nil")
+        """)
 
-Hydra eval: nixos:unstable #1833040
-Gate (tested): Running, build 357847233
-Gate blockers: 0 failed, 3 pending / 207
+    def test_every_situation(self) -> None:
+        passed = "web.gate.finished, web.gate.buildstatus, web.parts = 1, 0, { ok = 207 } "
+        published = "web.revision['nixos-unstable'] = REVISION web.counts = { 157906, 2833, 0 } "
+        updated = "files[INSTALLED] = '27.05.20261218.efeb377' "
+        cases = {
+            # what Hydra says: title, line under it, blocking, non-blocking, bar
+            published + updated: (
+                "Up to date", "Nothing newer is being built.", "all passed | <check>", "all finished | <check>", ""),
+            "web.parts = { ok = 2, waiting = 205 } web.counts = { 412, 0, 160327 }": (
+                "Up to date", "The next version has just begun.", "2 of 207 | 205 left", "410 of 160,531 | 160,121 left", "205"),
+            "web.parts = { ok = 150, waiting = 57 }": (
+                "Up to date", "The next version is being built.", "150 of 207 | 57 left", "160,342 of 160,531 | 189 left", "57"),
+            "": (
+                "3 blockers to go", "iso_graphical, chromium and firefox-esr-unwrapped",
+                "204 of 207 | 3 left", "160,288 of 160,531 | 243 left", "3"),
+            "web.parts = { ok = 206, waiting = 1 }": (
+                "1 blocker to go", "firefox-esr-unwrapped", "206 of 207 | 1 left", "160,286 of 160,531 | 245 left", "1"),
+            passed + "web.counts = { 151680, 2833, 6226 }": (
+                "Blockers passed", "The update comes when the rest has finished.",
+                "207 of 207 | <check>", "154,305 of 160,531 | 6,226 left", "6.2k"),
+            passed + "web.counts = { 157906, 2833, 0 }": (
+                "Blockers passed", "The update should come soon.", "207 of 207 | <check>", "160,531 of 160,531 | <check>", ""),
+            published: (
+                "Update ready", "The channel has moved to a new version.",
+                "all passed | <check>", "all finished | <check>", "<download>"),
+            "web.parts = { ok = 206, failed = 1 }": (
+                "A blocker failed", "firefox-esr-unwrapped must be fixed first.",
+                "206 of 207 | 1 failed", "160,285 of 160,531 | 246 left", "<alert-circle>"),
+            "web.parts = { ok = 204, failed = 3 }": (
+                "3 blockers failed", "iso_graphical, chromium and 1 more must be fixed first.",
+                "204 of 207 | 3 failed", "160,285 of 160,531 | 246 left", "<alert-circle>"),
+            "web.gate.finished, web.gate.buildstatus, web.down.parts = 1, 1, true": (
+                "A blocker failed", "Hydra doesn't say which one.", "not known yet", "247 left", "<alert-circle>"),
+            "web.gate = nil": (
+                "Up to date", "The next version is being built.", "not known yet", "247 left", ""),
+            "files[INSTALLED] = nil web.parts = { ok = 150, waiting = 57 }": (
+                "Installed version unknown", "The next version is being built.",
+                "150 of 207 | 57 left", "160,342 of 160,531 | 189 left", "57"),
+            "web.down.revision = true": (
+                "Can't reach Hydra", "HUE will try again by itself.", "not known yet", "not known yet", "<cloud-off>"),
+            "config.channel_preset, config.custom_channel = 'custom', 'nixos-large'": (
+                "No such channel", "Choose one in the settings.", "not known yet", "not known yet", "<alert-circle>"),
+        }
+        for before, (title, more, blocking, others, bar) in cases.items():
+            with self.subTest(title, more=more):
+                want = f"{title} | {more} | Blocking | {blocking} | Non-blocking | {others}"
+                self.hue(f"equal(reads(panelTree), {json.dumps(want, ensure_ascii=False)}) equal(reads(barTree), {json.dumps(bar)})", before)
+        self.hue("""
+            web.down.evals = true
+            wait(3600) actions.onRefresh()
+            equal(reads(panelTree), "Can't reach Hydra | This is how it was at 13:20. | Blocking | 204 of 207 | 3 left | Non-blocking | 160,288 of 160,531 | 243 left")
+            equal(reads(barTree), "<cloud-off>")
+            equal(find(barTree, "done").props.fill, "on_surface/0.5")
+            wait(24 * 3600) actions.onRefresh()
+            assert(reads(panelTree):find("This is how it was on Dec 18 at 13:20.", 1, true))
+            web.down.evals = nil
+            wait(60) actions.onRefresh()
+            assert(reads(panelTree):find("3 blockers to go", 1, true))
+        """)
+        self.hue("""
+            held = {} openPanel()
+            assert(reads(panelTree):find("Checking | Asking Hydra for the first time.", 1, true))
+        """, "held = {}")
 
-Candidate progress: 99.8%
-Pending jobs: 247 / 160739
-Failed/aborted: 2833
+    def test_tooltips(self) -> None:
+        self.assertEqual(self.hue("print(barTooltip)").strip(), """\
+3 blockers to go
+iso_graphical, chromium and firefox-esr-unwrapped
+Blocking: 204 of 207 passed
+Non-blocking: 160,288 of 160,531 finished
 
-Eval revision: efeb377579cc
-Channel revision: 23bf3288d87f (known)""")
+Channel: nixos-unstable
+Installed: 27.05.20261216.23bf328
+Checked at 13:20.""")
+        self.assertEqual(self.hue("print(barTooltip)", "web.gate = nil files[INSTALLED] = nil").strip(), """\
+Installed version unknown
+The next version is being built.
+Blocking: not known yet
+Non-blocking: 247 left
+
+Channel: nixos-unstable
+Installed: not known yet
+Checked at 13:20.""")
+        self.hue("""equal(find(panelTree, "refresh").props.tooltip, "Check again. Checked at 13:20.")""")
+
+    def test_names(self) -> None:
+        self.hue("""
+            onIpc("force-refresh")
+            assert(reads(panelTree):find("4 blockers to go | installer.simpleUefiSystemdBoot, plasma6 ×2 and 1 more", 1, true))
+        """, """
+            web.parts = { ok = 203, waiting = 4 }
+            web.jobs = {
+                [204] = "nixos.tests.installer.simpleUefiSystemdBoot.x86_64-linux", [205] = "nixos.tests.plasma6.x86_64-linux",
+                [206] = "nixos.tests.nixos-rebuild-target-host.x86_64-linux", [207] = "nixos.tests.plasma6.aarch64-linux",
+            }
+        """)
+
+    def test_the_channel_against_the_installed_version(self) -> None:
+        self.run_luau("""
+            local NEW, OLD, OTHER = REVISION, OLDER, string.rep("a", 40)
+            local function ready(channel, version)
+                local entry = { channelRevision = channel, evaluation = { began = { [NEW] = 1797583670, [OLD] = 1797461959 } } }
+                return modules["./lib/hydra.luau"].updateReady(entry, version)
+            end
+            equal(ready(NEW, "27.05.20261216.23bf328"), true)
+            equal(ready(NEW, "27.05.20261218.efeb377"), false)
+            equal(ready(OLD, "27.05.20261218.efeb377"), false)          -- installed is ahead of the channel
+            equal(ready(OLD, "27.05.20261220.1234567"), false)          -- not from this channel, but newer
+            equal(ready(NEW, "27.05.20261210.1234567"), true)
+            equal(ready(OTHER, "27.05.20261216.23bf328"), true)         -- Hydra's list doesn't reach back that far
+            equal(ready(NEW, "27.05.1234567"), true)
+            equal(ready(NEW, "27.05.20261216.dirty"), nil)
+            equal(ready(NEW, "27.05pre-git"), nil)
+            equal(ready(NEW, ""), nil)
+        """)
+        # Today's saved state has no `began`, and an update shows as soon as it is there.
+        self.hue("""
+            files["/data/state.json"] = files["/data/state.json"]:gsub('%["began"%]=%b{},?', "")
+            wait(30) load() equal(status().situation, "waiting")
+            web.revision["nixos-unstable"] = REVISION wait(7 * 3600) load()
+            equal(status().situation, "ready")
+            files[INSTALLED] = "27.05.20261218.efeb377"
+            openPanel()                                                  -- without another check
+            assert(reads(panelTree):find("Up to date", 1, true))
+        """)
+
+    def test_the_update_button(self) -> None:
+        self.hue("""
+            local update = find(panelTree, "Update")
+            equal(update.props.variant, "ghost") assert(update.props.opacity < 1) equal(update.props.enabled, nil)
+            equal(update.props.tooltip, "Nothing new from NixOS yet.\\nRuns: echo 'new'")
+            web.revision["nixos-unstable"] = REVISION wait(60) actions.onRefresh()
+            update = find(panelTree, "Update")
+            equal(update.props.variant, "primary") equal(update.props.opacity, 1)
+            equal(update.props.tooltip, "Installs the new version\\nRuns: echo 'new'")
+            files[INSTALLED] = nil openPanel()
+            equal(find(panelTree, "Update").props.tooltip, "Can't tell if there's a new NixOS version.\\nRuns: echo 'new'")
+            config.update_command = "  " openPanel()
+            equal(find(panelTree, "Update").props.tooltip, "No command set yet. A click opens the settings.")
+            actions.onUpdate()
+            equal(settingsOpened, 1) equal(#terminals, 0) equal(panelOpen, false)
+        """)
+
+    def test_what_clean_says(self) -> None:
+        self.hue("""
+            local function clean(versions, command)
+                links = { "system", "default", "system-1-link-old" }
+                for i = 1, versions do table.insert(links, `system-{i + 98}-link`) end
+                config.clean_command = command or CLEAN
+                openPanel()
+                return (find(panelTree, "Clean").props.tooltip:match("^[^\\n]+"))
+            end
+            equal(clean(7), "Removes 2 old versions, keeps 5")
+            equal(clean(6), "Removes 1 old version, keeps 5")
+            equal(clean(5), "Removes unused files. All 5 versions stay.")
+            equal(clean(7, "nh clean all"), "Frees disk space")
+            equal(clean(7, "nix-env --delete-generations +3"), "Frees disk space")
+            equal(clean(0), "Frees disk space")
+            equal(find(panelTree, "Clean").props.tooltip, "Frees disk space\\nRuns: " .. CLEAN)
+        """)
+
+    def test_no_second_start(self) -> None:
+        self.hue("""
+            for name, click in { update = actions.onUpdate, clean = actions.onClean, optimize = actions.onOptimize } do
+                table.clear(terminals) table.clear(notices)
+                panelOpen = true
+                click() equal(#terminals, 1) equal(panelOpen, false)
+                click() equal(#terminals, 1)                             -- its terminal is still opening
+                processes = { `sh -c read hue-{name} some command` }
+                wait(10) click() equal(#terminals, 1) equal(notices[1], "It is already open in a terminal.")
+                wait(9000) click() equal(#terminals, 1)
+                processes = { "vim hue-updates", `cat x-hue-{name}` }
+                wait(10) click() equal(#terminals, 2)
+            end
+            hasTerminal = false
+            wait(10) actions.onClean() equal(errors[1], "No terminal found. Set TERMINAL to the name of yours.")
+        """)
+
+    def terminal(self, command: str) -> list[str]:
+        """The shell call a terminal gets for an update with this command."""
+        script = self.hue("actions.onUpdate() print(terminals[1])", f"config.update_command = {json.dumps(command)}")
+        shell = shutil.which("sh")
+        return [shell, "-c", script.rstrip("\n")]
+
+    def test_the_terminal(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            # Its own `noctalia`, so that no running one hears of this.
+            stub = Path(folder) / "noctalia"
+            stub.write_text(f"#!{shutil.which('sh')}\necho \"$@\" >> {folder}/told\n", encoding="utf-8")
+            stub.chmod(0o755)
+            env = {"PATH": f"{folder}:{os.environ['PATH']}", "HOME": folder}
+
+            def run(command: str, keys: str) -> str:
+                call = self.terminal(command)
+                return subprocess.run(call, input=keys, text=True, capture_output=True, env=env, cwd=folder, timeout=20).stdout
+
+            tricky = """printf '%s\\n' "it's $((40 + 2))" && echo '%d' > ran"""
+            self.assertEqual(
+                run(tricky, "\n\n"),
+                f"\n  {tricky}\n\nPress Enter to run this, or close the window.it's 42\n\nDone. Press Enter to close.",
+            )
+            self.assertEqual((Path(folder) / "ran").read_text(), "%d\n")
+            self.assertEqual((Path(folder) / "told").read_text(), "msg plugin goober/hydra-update-examiner:status all status\n")
+            self.assertIn("\nStopped with exit code 7. Press Enter to close.", run("exit 7", "\n\n"))
+            self.assertIn("\nStopped with exit code 1. ", run("true && false", "\n\n"))
+            self.assertNotIn("Done", run("touch closed", ""))
+            self.assertFalse((Path(folder) / "closed").exists())
+            self.assertIn("hello from an alias", run("""bash -ic 'alias upg="echo hello from an alias"\nupg'""", "\n\n"))
+
+    def test_what_a_second_click_looks_for(self) -> None:
+        def marked(pid: int) -> int:
+            """How many processes of this terminal have the word a click looks for."""
+            found = 0
+            for line in Path("/proc").glob("[0-9]*/cmdline"):
+                try:
+                    if os.getpgid(int(line.parent.name)) == pid:
+                        found += b" hue-update " in b" " + line.read_bytes().replace(b"\0", b" ") + b" "
+                except (OSError, ProcessLookupError):
+                    pass
+            return found
+
+        def soon(pid: int, want: int) -> None:
+            until = time.monotonic() + 10
+            while marked(pid) != want and time.monotonic() < until:
+                time.sleep(0.02)
+            self.assertEqual(marked(pid), want)
+
+        with tempfile.TemporaryDirectory() as folder:
+            os.mkfifo(f"{folder}/go")
+            shell = subprocess.Popen(
+                self.terminal(f"cat {folder}/go"), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                env={"PATH": os.environ["PATH"].replace("noctalia", "none"), "HOME": folder}, start_new_session=True,
+            )
+            try:
+                soon(shell.pid, 1)                                       # waits for Enter
+                shell.stdin.write(b"\n")
+                shell.stdin.flush()
+                time.sleep(0.2)
+                soon(shell.pid, 1)                                       # runs
+                Path(f"{folder}/go").write_text("")
+                soon(shell.pid, 0)                                       # has run; the window is still open
+                self.assertIsNone(shell.poll())
+            finally:
+                shell.stdin.close()
+                shell.wait(10)
+
+    def test_the_glide(self) -> None:
+        self.hue("""
+            local function long() return find(panelTree, "blocking").children[2].children[1].props.width end
+            local function short() return find(barTree, "done").props.width end
+            local before, small = long(), short()
+            equal(panelTicks, false) equal(intervals[#intervals], 3600000)
+            web.parts = { ok = 100, waiting = 107 }
+            onIpc("force-refresh")
+            equal(long(), before) equal(short(), small) equal(panelTicks, true) equal(intervals[#intervals], 16)
+            local last = before
+            for _ = 1, 3 do
+                wait(0.1) actions.onFrameTick("16") widget.update()
+                assert(long() < last) last = long()
+                equal(panelTicks, true) equal(intervals[#intervals], 16)
+            end
+            wait(0.2) actions.onFrameTick("16") widget.update()
+            assert(math.abs(long() - 394 * 100 / 207) < 0.001) assert(math.abs(short() - 32 * 100 / 207) < 0.001)
+            equal(panelTicks, false) equal(intervals[#intervals], 3600000)
+            web.parts = { ok = 204, waiting = 3 }
+            actions.onClose() onIpc("force-refresh") openPanel()         -- opens where it is, without a glide
+            equal(long(), before) equal(panelTicks, false)
+        """)
+
+    def test_the_bars(self) -> None:
+        self.run_luau("""
+            local bar = modules["./lib/bar.luau"]
+            local function draw(part)
+                local tree = bar.draw(part, { width = 100, height = 10, gap = 6 }, { done = "a", left = "b", failed = "c" }, bar.glide())
+                local widths = {}
+                for _, node in tree.children do table.insert(widths, `{node.props.key} {node.props.width or "-"}`) end
+                return table.concat(widths, ", ")
+            end
+            equal(draw({ failed = 0 }), "left -")                                         -- nothing known yet
+            equal(draw({ failed = 0, share = 0 }), "done 10, left -")                     -- starts as a circle
+            equal(draw({ failed = 0, share = 0.5 }), "done 50, left -")
+            equal(draw({ failed = 0, share = 0.99999 }), "done 94, left -")               -- one last build still shows
+            equal(draw({ failed = 0, share = 1 }), "done 100, left -")
+            equal(draw({ failed = 1, total = 200, share = 0.995 }), "done 84, left -, failed 10")
+            equal(draw({ failed = 50, total = 100, share = 0.5 }), "done 44, left -, failed 50")
+            equal(draw({ failed = 200, total = 200, share = 0 }), "left -, failed 100")
+            equal(draw({ failed = 195, total = 200, share = 0.025 }), "left -, failed 97.5")
+            local words = modules["./lib/words.luau"]
+            equal(words.number(160531), "160,531") equal(words.number(999), "999") equal(words.number(1000000), "1,000,000")
+            equal(words.short(999), "999") equal(words.short(6299), "6.2k") equal(words.short(160999), "160k")
+        """)
+
+    def test_the_widget_settings(self) -> None:
+        self.hue("""
+            config.display_mode = "icon_only" widget.update() equal(reads(barTree), "")
+            config.display_mode = "on_hover" widget.update() equal(reads(barTree), "")
+            widget.onHover(true) equal(reads(barTree), "3") widget.onHover(false) equal(reads(barTree), "")
+            config.display_mode, config.close_glyph, config.close_color = "always", "server-spark", "tertiary"
+            widget.update()
+            equal(reads(barTree), "<server-spark> | 3") equal(find(barTree, "done").props.fill, "tertiary")
+            vertical = true widget.update() equal(barTree.kind, "column")
+        """)
+
+    def test_the_panel_while_checking(self) -> None:
+        self.hue("""
+            equal(find(panelTree, "refresh").props.enabled, true)
+            wait(60) held = {} actions.onRefresh()
+            equal(find(panelTree, "refresh").props.enabled, false) equal(panelOpen, true)
+            release()
+            equal(find(panelTree, "refresh").props.enabled, true)
+            local shown = panelTree
+            actions.onClose() onIpc("force-refresh") equal(panelTree, shown) -- nothing is drawn while it is closed
+            actions.onOpenHydra() equal(panelOpen, false)
+            equal(launched[1], "xdg-open 'https://hydra.nixos.org/jobset/nixos/unstable/evals'")
+            actions.onOpenSettings() equal(settingsOpened, 1)
+        """)
 
     def test_what_each_check_asks_for(self) -> None:
         self.service("""
@@ -107,50 +435,19 @@ Channel revision: 23bf3288d87f (known)""")
             onIpc("force-refresh") equal(since(), "revision evals gate parts")
             web.id = 1833041
             wait(3600) update() equal(since(), "evals gate parts")
-            equal(status().facts.evalId, 1833041)
         """)
 
     def test_a_published_update_rests(self) -> None:
         self.service("""
             web.gate.finished, web.gate.buildstatus, web.counts, web.parts = 1, 0, { 157906, 2833, 0 }, { ok = 207 }
             wait(3600) update()
-            equal(status().facts.detail, "imminent") equal(status().text, "100%") equal(status().state, "close")
+            equal(status().situation, "leaving")
             since() web.revision["nixos-unstable"] = REVISION
             wait(61) update() equal(since(), "revision")                 -- passed: watch the channel
-            equal(status().state, "launched") equal(status().text, "Launched")
+            equal(status().situation, "ready") equal(status().blocking.total, 207)
             wait(240) update() equal(since(), "evals")
             wait(3600) update() equal(since(), "evals")
         """)
-
-    def test_states(self) -> None:
-        cases = {
-            "web.parts = { ok = 200, failed = 1, waiting = 6 }": "stalled 85% blocked_constituents",
-            "web.parts = { ok = 100, failed = 7, waiting = 100 }": "stalled 25% blocked_constituents",
-            "web.gate.finished, web.gate.buildstatus, web.parts = 1, 1, { ok = 207 }": "stalled 85% blocked_status_failures",
-            "web.gate.finished, web.gate.buildstatus, web.parts = 1, 4, {}": "stalled 85% blocked_status",
-            "web.gate.finished, web.gate.buildstatus, web.parts = true, 0, { ok = 207 }": "close 99% close_draining",
-            "web.gate = nil": "running 70% gate_unresolved",
-            "web.gate = nil config.close_threshold = 60": "close 70% gate_unresolved",
-            "web.parts = { ok = 100, waiting = 107 } web.counts = { 60000, 0, 40000 }": "running 52% waiting_gate",
-            "web.counts = { 60000, 9000, 31000 } web.gate = nil": "running 39% gate_unresolved",
-            "web.revision['nixos-unstable'] = REVISION": "launched Launched launched",
-        }
-        for before, want in cases.items():
-            with self.subTest(before):
-                self.service(
-                    f"local now = status() equal(`{{now.state}} {{now.text}} {{now.facts.detail}}`, {json.dumps(want)})",
-                    before,
-                )
-
-    def test_gate_statuses(self) -> None:
-        names = {
-            0: "succeeded", 1: "failed", 2: "dependency_failed", 3: "aborted", 4: "canceled", 5: "failed",
-            6: "failed_with_output", 7: "timed_out", 9: "aborted", 10: "log_limit_exceeded", 11: "output_limit_exceeded",
-        }
-        for code, name in names.items():
-            with self.subTest(code):
-                self.service(f"equal(status().facts.gateStatus, '{name}')", f"web.gate.finished, web.gate.buildstatus = 1, {code}")
-        self.service("equal(status().facts.gateStatus, 'queued')", "web.gate.starttime = nil")
 
     def test_a_finished_gate_is_looked_at_again_three_times(self) -> None:
         self.service("""
@@ -175,7 +472,7 @@ Channel revision: 23bf3288d87f (known)""")
         for reply in ("web.down.parts = true", "web.parts = {}", "web.parts = '<html>'"):
             with self.subTest(reply):
                 self.service("""
-                    equal(status().state, "stalled") equal(status().facts.gateTotal, nil)
+                    equal(status().situation, "blocked") equal(status().blocking.total, nil)
                     since()
                     local seen = 0
                     for _ = 1, 8 do
@@ -185,7 +482,7 @@ Channel revision: 23bf3288d87f (known)""")
                     equal(seen, 2)
                     web.down.parts, web.parts = nil, { ok = 200, failed = 7 }
                     onIpc("force-refresh")
-                    equal(status().facts.gateTotal, 207)
+                    equal(status().blocking.total, 207)
                 """, "web.gate.finished, web.gate.buildstatus = 1, 1 " + reply)
 
     def test_failures_keep_the_last_answer(self) -> None:
@@ -194,89 +491,85 @@ Channel revision: 23bf3288d87f (known)""")
             "web.revision['nixos-unstable'] = 'moved'": "Could not fetch a valid git revision from channels.nixos.org for nixos-unstable.",
             "web.down.evals = true": "Could not find the latest nixos:unstable evaluation.",
             "web.page = '<html>down for maintenance</html>'": "Could not find the latest nixos:unstable evaluation.",
-            "web.counts[2] = '1e3'": "Found eval 1833040, but could not parse job counts.",
-            "web.counts = { 0, 0, 0 }": "Found eval 1833040, but could not parse job counts.",
-            "web.down.gate = true": "Could not refresh the tested gate for eval #1833040.",
-            "web.gate = '<html>'": "Could not parse the tested gate for eval #1833040.",
-            "web.gate = { id = 5, finished = 1 }": "Could not parse the tested gate for eval #1833040.",
-            "web.down.parts = true": "Could not refresh blocker constituents for gate build 357847233.",
-            "web.parts = '<html>'": "Could not parse blocker constituents for gate build 357847233.",
+            "web.counts[2] = '1e3'": "Found evaluation 1833040, but could not read its job counts.",
+            "web.counts = { 0, 0, 0 }": "Found evaluation 1833040, but could not read its job counts.",
+            "web.down.gate = true": "Could not fetch the job tested of evaluation 1833040.",
+            "web.gate = '<html>'": "Could not read the job tested of evaluation 1833040.",
+            "web.gate = { id = 5, finished = 1 }": "Could not read the job tested of evaluation 1833040.",
+            "web.down.parts = true": "Could not fetch the blockers of build 357847233.",
+            "web.parts = '<html>'": "Could not read the blockers of build 357847233.",
         }
         for reply, want in cases.items():
             with self.subTest(reply):
                 self.service(f"""
-                    local good = status().tooltip
                     {reply}
                     wait(600) onIpc("refresh")
-                    equal(status().state, "stale") equal(status().updated_at, "")
-                    equal(status().facts.pending, 247)
-                    equal(status().tooltip, good .. "\\n\\nLast known status: 10 minute(s) old.\\nRefresh failed; showing the last successful result.\\n" .. {json.dumps(want)})
-                    web.counts = {{ 157659, 2833, 247 }}
+                    equal(status().offline, true) equal(status().time, "13:20") equal(status().problem, {json.dumps(want)})
+                    equal(status().blocking.left, 3) equal(status().situation, "waiting")
                 """)
                 self.service(f"""
-                    equal(status().state, "error") equal(status().text, "ERR") equal(status().facts, nil)
-                    equal(status().tooltip, "Hydra status unavailable.\\n" .. {json.dumps(want)})
+                    equal(status().offline, true) equal(status().time, nil) equal(status().problem, {json.dumps(want)})
                     equal(files["/data/state.json"], nil)
                 """, reply)
 
     def test_what_was_known_survives_a_restart(self) -> None:
         self.service("""
-            local first = status()
             wait(30) since() load()
             equal(since(), "")                                           -- known for less than a minute
-            equal(status().text, first.text) assert(status().sequence > first.sequence)
+            equal(status().blocking.left, 3)
             web.down.evals = true
             wait(7200) load()
-            equal(status().state, "stale") equal(status().text, first.text)
+            equal(status().offline, true) equal(status().blocking.left, 3)
             config.channel_preset = "nixos-unstable-small"
             web.revision["nixos-unstable-small"] = OLDER
-            load() equal(status().state, "error")                        -- another channel's answer is no answer
+            load() equal(status().time, nil)                             -- another channel's answer is no answer
             files["/data/state.json"] = "{ format = 1, entry = {"
-            load() equal(status().state, "error")
+            load() equal(status().time, nil)
         """)
 
     def test_channels(self) -> None:
         self.service("""
-            local function pick(name, jobset, gate)
+            local function pick(name, jobset)
                 config.channel_preset, config.custom_channel = "custom", ` {name} `
                 web.revision[name] = OLDER
                 onConfigChanged()
-                equal(status().state, "close") equal(status().facts.channel, name)
-                equal(status().url, `https://hydra.nixos.org/jobset/{jobset}/evals`) equal(status().facts.gate, gate)
+                equal(status().situation, "waiting") equal(status().channel, name)
+                onIpc("open") equal(launched[#launched], `xdg-open 'https://hydra.nixos.org/jobset/{jobset}/evals'`)
             end
-            pick("nixos-unstable-small", "nixos/unstable-small", "tested")
-            pick("nixos-26.11", "nixos/release-26.11", "tested")
-            pick("nixos-26.11-small", "nixos/release-26.11-small", "tested")
-            pick("nixpkgs-unstable", "nixpkgs/unstable", "unstable")
+            pick("nixos-unstable-small", "nixos/unstable-small")
+            pick("nixos-26.11", "nixos/release-26.11")
+            pick("nixos-26.11-small", "nixos/release-26.11-small")
+            pick("nixpkgs-unstable", "nixpkgs/unstable")
             since()
             for _, name in { "nixos-26.11-large", "home-manager", "nixos-stabler", "../x" } do
                 config.custom_channel = name
                 onConfigChanged()
-                equal(status().state, "error") assert(status().tooltip:find("Unsupported channel: " .. name, 1, true))
+                equal(status().situation, "no_channel") assert(status().problem:find("Unsupported channel: " .. name, 1, true))
             end
             config.custom_channel = "  "
             onConfigChanged()
-            assert(status().tooltip:find("Choose an exact channel", 1, true))
+            equal(status().situation, "no_channel") equal(status().problem, "No exact channel is set.")
             equal(since(), "")
+            config.channel_preset = "nixos-unstable" onConfigChanged() equal(status().situation, "waiting")
         """)
 
     def test_stable_channels(self) -> None:
         self.service("""
-            equal(status().facts.channel, "nixos-26.05") equal(since(), "revision revision evals gate parts")
+            equal(status().channel, "nixos-26.05") equal(since(), "revision revision evals gate parts")
             wait(7 * 3600) update() equal(since(), "revision evals gate parts")
             web.revision["nixos-26.11"] = OLDER
             wait(18 * 3600) update()                                     -- the new release, a day later
-            equal(status().facts.channel, "nixos-26.11") equal(since(), "revision evals gate parts")
+            equal(status().channel, "nixos-26.11") equal(since(), "revision evals gate parts")
             year, month = 2027, 5
             wait(3600) update() equal(since(), "evals gate parts")
             web.down.revision = true
-            wait(24 * 3600) update() equal(status().facts.channel, "nixos-26.11") equal(status().state, "stale")
+            wait(24 * 3600) update() equal(status().channel, "nixos-26.11") equal(status().offline, true)
         """, "config.channel_preset = 'nixos-stable' web.revision['nixos-26.05'] = OLDER")
         self.service("""
-            equal(status().facts.channel, "nixos-25.11-small") equal(since(), "revision evals gate parts")
+            equal(status().channel, "nixos-25.11-small") equal(since(), "revision evals gate parts")
         """, "month = 3 config.channel_preset = 'nixos-stable-small' web.revision['nixos-25.11-small'] = OLDER")
         self.service("""
-            assert(status().tooltip:find("Could not resolve the current stable", 1, true)) equal(since(), "revision revision revision")
+            assert(status().problem:find("Could not find the current stable", 1, true)) equal(since(), "revision revision revision")
         """, "config.channel_preset = 'nixos-stable'")
 
     def test_failed_checks_wait_longer(self) -> None:
@@ -313,29 +606,29 @@ Channel revision: 23bf3288d87f (known)""")
             start(function() onIpc("refresh") end)
             web.revision["nixos-unstable-small"] = OLDER
             config.channel_preset = "nixos-unstable-small"
-            onConfigChanged() equal(status().text, "HYD")
+            onConfigChanged() equal(status().situation, "checking")
             wait(31) onIpc("refresh") release()
-            equal(status().facts.channel, "nixos-unstable-small")
+            equal(status().channel, "nixos-unstable-small")
             equal(since(), "revision evals gate parts revision evals gate parts")
         """)
 
     def test_opening_hydra(self) -> None:
         self.service("""
-            onIpc("open") equal(launched[1], "xdg-open 'https://hydra.nixos.org/jobset/nixos/unstable/evals'")
-        """)
-        self.service("""
             onIpc("open") equal(#launched, 0) equal(errors[1], "Could not open the Hydra page.")
         """, "web.down.revision = true")
 
     def test_every_key_has_a_text(self) -> None:
-        known = texts()
-        keys = [f"errors.{k}" for k in re.findall(r'"([a-z]+_[a-z_]+)"(?=(?: else "[a-z_]+")?, \{)', MODULE)]
-        keys += [f"errors.{k}" for k in re.findall(r'then "([a-z_]+)" else "[a-z_]+", \{', MODULE)]
-        keys += [f"detail.{k}" for k in ("launched", "blocked_constituents", "blocked_status", "blocked_status_failures", "imminent", "close_draining", "waiting_gate", "gate_unresolved")]
-        keys += [f"gate_status.{k}" for k in re.findall(r'\[\d+\] = "([a-z_]+)"', MODULE)] + ["gate_status.queued", "gate_status.running", "gate_status.not_used"]
-        self.assertEqual(sorted(set(keys) - set(known)), [])
-        for group in ("errors", "detail", "gate_status"):
-            self.assertEqual(sorted(k for k in known if k.startswith(group + ".") and k not in keys), [])
+        known, hydra = texts(), SOURCES["lib/hydra.luau"]
+        keys = {f"errors.{k}" for k in re.findall(r'"([a-z]+_[a-z_]+)"(?=(?: else "[a-z_]+")?, \{)', hydra)}
+        keys |= {f"errors.{k}" for k in re.findall(r'then "([a-z_]+)" else "[a-z_]+", \{', hydra)} | {"errors.no_channel"}
+        self.assertEqual(sorted(keys - set(known)), [])
+        self.assertEqual(sorted(k for k in known if k.startswith("errors.") and k not in keys), [])
+        # And every text is used somewhere.
+        used = "".join(text for name, text in SOURCES.items() if not name.startswith("tests/"))
+        used += (PLUGIN / "plugin.toml").read_text(encoding="utf-8")
+        for key in known:
+            group, _, name = re.sub(r"\.(one|other)$", "", key).rpartition(".")
+            self.assertTrue(f'"{group}.{name}"' in used or f'"{group}." ..' in used or f'"{name}"' in used, key)
 
 
 if __name__ == "__main__":

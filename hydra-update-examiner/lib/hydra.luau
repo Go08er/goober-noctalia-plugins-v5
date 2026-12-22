@@ -10,28 +10,11 @@ local HYDRA = "https://hydra.nixos.org"
 local MINUTE, HOUR, DAY = 60, 3600, 86400
 local MAX_TRIES = 3
 
-local BUILD_STATUS = {
-    [0] = "succeeded",
-    [1] = "failed",
-    [2] = "dependency_failed",
-    [3] = "aborted",
-    [4] = "canceled",
-    [6] = "failed_with_output",
-    [7] = "timed_out",
-    [9] = "aborted",
-    [10] = "log_limit_exceeded",
-    [11] = "output_limit_exceeded",
-}
-
 local M = {}
 
 -- A time in the future means the clock was set back since: that is due too.
 local function due(at, age, now)
     return at == nil or now < at or now - at >= age
-end
-
-local function percent(value)
-    return tonumber(string.format("%.0f", value))
 end
 
 -- The channels a name can stand for, most likely first: a stable alias means
@@ -70,9 +53,28 @@ local function source(channel)
     return nil
 end
 
-local function listUrl(channel)
+function M.listUrl(channel)
     local project, jobset = source(channel)
     return `{HYDRA}/jobset/{project}/{jobset}/evals`
+end
+
+-- When every evaluation in the list began, by revision. Noctalia looks at its
+-- time limit at each step of a pattern, which makes one over the whole page
+-- 200 times slower than it is elsewhere: only plain searches here.
+local function began(html)
+    local TIME, REVISION = 'data-timestamp="', "copyToClipboard('"
+    local times = {}
+    local at = html:find(TIME, 1, true)
+    while at ~= nil do
+        local from = html:find(REVISION, at, true)
+        if from == nil then
+            break
+        end
+        from += #REVISION
+        times[html:sub(from, from + 39)] = tonumber(html:sub(at + #TIME, at + #TIME + 9))
+        at = html:find(TIME, from, true)
+    end
+    return times
 end
 
 -- The first row of a jobset's evaluation list: its number, revision and job
@@ -102,7 +104,7 @@ local function newestEvaluation(html)
         {
             id = id,
             revision = row:match("nixpkgs.-copyToClipboard%('(" .. string.rep("%x", 40) .. ")'"),
-            startedAt = tonumber(row:match('data%-timestamp="(%d+)"')),
+            began = began(html),
             succeeded = counts.success,
             failed = counts.danger,
             queued = counts.secondary,
@@ -118,10 +120,7 @@ local function readBuild(build)
     if finished and type(build.buildstatus) ~= "number" then
         return nil
     end
-    local status = if finished
-        then BUILD_STATUS[build.buildstatus] or "failed"
-        elseif (tonumber(build.starttime) or 0) > 0 then "running"
-        else "queued"
+    local status = if not finished then "waiting" elseif build.buildstatus == 0 then "succeeded" else "failed"
     return { id = build.id, finished = finished, status = status }
 end
 
@@ -249,7 +248,7 @@ function M.check(saved, options, fetch, done)
         local id = entry.evaluation.id
         ask(`{HYDRA}/eval/{id}/job/{job}`, "application/json", function(body, status)
             local new = if status == 404
-                then { id = 0, finished = false, status = "queued" }
+                then { id = 0, finished = false, status = "waiting" }
                 elseif body ~= nil then readGate(body)
                 else nil
             if new == nil then
@@ -275,7 +274,7 @@ function M.check(saved, options, fetch, done)
         -- The list page (30 KB) has the newest evaluation's counts and full
         -- revision. Its own page is 750 KB, the JSON list 31 MB, and
         -- latest-eval names the newest *finished* evaluation instead.
-        ask(listUrl(entry.channel), "text/html", function(body)
+        ask(M.listUrl(entry.channel), "text/html", function(body)
             local id, new = newestEvaluation(body or "")
             if id == nil then
                 return done(saved, "candidate_unavailable", { project = project, jobset = jobset })
@@ -330,67 +329,126 @@ function M.check(saved, options, fetch, done)
     revision(1)
 end
 
--- What an entry means: the state, how ready the next update is, and the facts
--- behind it. `detail` and `gateStatus` are translation keys.
-function M.read(entry, threshold)
-    local evaluation, gate = entry.evaluation, entry.gate
-    local project, jobset, job = source(entry.channel)
-    local finished = evaluation.succeeded + evaluation.failed
-    local total = finished + evaluation.queued
-    local progress = finished / total * 100
-    local health = percent(math.max(0, progress - math.min(30, evaluation.failed / total * 400)))
-    local parts = gate ~= nil and gate.parts or nil
-    local gateScore = nil
-    if parts ~= nil and parts.total > 0 then
-        local done = (parts.total - #parts.waiting) / parts.total * 100
-        gateScore = percent(math.max(0, done - math.min(45, #parts.failed / parts.total * 800)))
-    end
+local PREFIXES = { "nixos.", "nixpkgs.", "tests." }
+local SYSTEMS = { ".x86_64-linux", ".aarch64-linux", ".i686-linux", ".x86_64-darwin", ".aarch64-darwin" }
 
-    local state, detail, readiness = "running", "gate_unresolved", math.min(70, health)
-    if M.published(entry) then
-        state, detail, readiness = "launched", "launched", 100
-    elseif parts ~= nil and #parts.failed > 0 then
-        state, detail, readiness = "stalled", "blocked_constituents", math.min(85, gateScore)
-    elseif gate ~= nil and blocked(gate) then
-        state, readiness = "stalled", math.min(85, gateScore or health)
-        detail = if gateScore ~= nil then "blocked_status_failures" else "blocked_status"
-    elseif gate ~= nil and gate.status == "succeeded" then
-        if evaluation.queued == 0 then
-            detail, readiness = "imminent", 100
-        else
-            detail, readiness = "close_draining", math.min(99, percent(progress))
+-- "nixos.tests.chromium.aarch64-linux" is "chromium" to people. The same test
+-- on two kinds of computers is one name, counted twice.
+local function names(builds)
+    local list, known = {}, {}
+    for _, build in builds do
+        local name = build.job
+        for _, prefix in PREFIXES do
+            name = if name:sub(1, #prefix) == prefix then name:sub(#prefix + 1) else name
         end
-    elseif gateScore ~= nil then
-        detail, readiness = "waiting_gate", percent(math.min(98, gateScore * 0.7 + percent(progress) * 0.3))
+        for _, system in SYSTEMS do
+            name = if name:sub(-#system) == system then name:sub(1, -#system - 1) else name
+        end
+        if known[name] == nil then
+            known[name] = { name = name, count = 0 }
+            table.insert(list, known[name])
+        end
+        known[name].count += 1
     end
-    if state == "running" and readiness >= threshold then
-        state = "close"
-    end
+    return list
+end
 
-    local revision = candidateRevision(entry)
+-- The builds the update waits for, and the `share` of them that is done. The
+-- names are of those that failed, or of the last tenth. Without `total` Hydra
+-- has not said how many there are, and without `left` not how far they are.
+local function blocking(entry)
+    local gate = entry.gate or {}
+    local parts = gate.parts
+    if M.published(entry) or gate.status == "succeeded" then
+        local total = if parts ~= nil then parts.total else nil
+        return { total = total, done = total, left = 0, failed = 0, share = 1, names = {} }
+    elseif parts == nil or parts.total == 0 then
+        return { failed = 0, names = {} }
+    end
+    local left, failed = #parts.waiting, #parts.failed
     return {
-        state = state,
-        detail = detail,
-        readiness = readiness,
+        total = parts.total,
+        done = parts.total - left - failed,
+        left = left,
+        failed = failed,
+        share = (parts.total - left - failed) / parts.total,
+        names = names(if failed > 0 then parts.failed elseif left * 10 <= parts.total then parts.waiting else {}),
+    }
+end
+
+-- All other builds, finished or not: whether one failed holds nothing up. The
+-- gate job itself belongs to neither side.
+local function others(entry, blockers)
+    local evaluation, gate = entry.evaluation, entry.gate or {}
+    local all = evaluation.succeeded + evaluation.failed + evaluation.queued
+    local total = all - (blockers.total or 0) - (if gate.id == 0 then 0 else 1)
+    local waiting = (blockers.left or 0) + (if gate.finished == false and gate.id ~= 0 then 1 else 0)
+    local left = math.clamp(evaluation.queued - waiting, 0, total)
+    -- Without the number of blockers these can't be told apart from them.
+    local known = blockers.total ~= nil
+    return {
+        total = if known then total else nil,
+        done = if known then total - left else nil,
+        left = left,
+        share = if left == 0 then 1 else (total - left) / total,
+        failed = 0,
+        names = {},
+    }
+end
+
+-- Whether the channel has moved past the installed version, which names its
+-- commit and often the day: "27.05.20261216.23bf328". nil if it names none.
+function M.updateReady(entry, version)
+    local installed = version:match("%.(" .. string.rep("%x", 7) .. "%x*)$")
+    if installed == nil then
+        return nil
+    elseif entry.channelRevision:sub(1, #installed) == installed then
+        return false
+    end
+    local began = entry.evaluation.began or {}
+    local installedAt, channelAt = nil, began[entry.channelRevision]
+    for revision, at in began do
+        if revision:sub(1, #installed) == installed then
+            installedAt = at
+        end
+    end
+    local year, month, day = version:match("%.(%d%d%d%d)(%d%d)(%d%d)%.")
+    if installedAt == nil and year ~= nil then
+        -- Hydra never built it; it can be from any time of that day.
+        installedAt = os.time({ year = year, month = month, day = day }) + DAY
+    end
+    return installedAt == nil or channelAt == nil or installedAt < channelAt
+end
+
+local function situation(entry, blockers, rest)
+    if M.published(entry) then
+        return "nothing"
+    elseif blockers.failed > 0 then
+        return "failed"
+    elseif entry.gate ~= nil and blocked(entry.gate) then
+        return "blocked"
+    elseif blockers.left == 0 then
+        return if rest.left > 0 then "passed" else "leaving"
+    elseif blockers.left == nil then
+        return "building"
+    elseif #blockers.names > 0 then
+        return "waiting"
+    end
+    return if blockers.left * 10 >= blockers.total * 9 then "begun" else "building"
+end
+
+-- What an entry means to someone with `version` installed.
+function M.read(entry, threshold, version)
+    local blockers = blocking(entry)
+    local rest = others(entry, blockers)
+    local ready = M.updateReady(entry, version)
+    return {
+        situation = if ready then "ready" else situation(entry, blockers, rest),
+        ready = ready,
+        close = hot(entry, threshold),
+        blocking = blockers,
+        others = rest,
         channel = entry.channel,
-        project = project,
-        jobset = jobset,
-        url = listUrl(entry.channel),
-        observedAt = entry.observedAt,
-        evalId = evaluation.id,
-        evalStartedAt = evaluation.startedAt,
-        evalRevision = if revision ~= nil then revision:sub(1, 12) else nil,
-        channelRevision = entry.channelRevision:sub(1, 12),
-        total = total,
-        failed = evaluation.failed,
-        pending = evaluation.queued,
-        progress = string.format("%.1f", progress),
-        gate = job,
-        gateStatus = if gate ~= nil then gate.status else "not_used",
-        gateBuild = if gate ~= nil and gate.id > 0 then gate.id else nil,
-        gateTotal = if parts ~= nil then parts.total else nil,
-        gateFailed = if parts ~= nil then parts.failed else nil,
-        gateWaiting = if parts ~= nil then parts.waiting else nil,
     }
 end
 

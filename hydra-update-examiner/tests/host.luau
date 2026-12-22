@@ -1,15 +1,27 @@
--- A stand-in for Noctalia: a clock, settings, state, one file, and an HTTP
--- call that answers from `web`. JSON is written as Luau, so its shape is real
--- and its syntax is not; the VM test runs the plugin on Noctalia's own.
+-- A stand-in for Noctalia: a clock, settings, state, files, processes, what is
+-- drawn, and an HTTP call that answers from `web`. JSON is written as Luau, so
+-- its shape is real and its syntax is not; the VM test runs the plugin on
+-- Noctalia's own.
 
 local wall, mono = 1797600000, 5000 -- 18 Dec 2026, 13:20 UTC
 local year, month = 2026, 12
-local config = { channel_preset = "nixos-unstable", refresh_interval_minutes = 60, close_threshold = 90 }
-local files = { ["plugin.toml"] = '\nversion = "9.8.7"\n' }
+local config = {
+    channel_preset = "nixos-unstable", refresh_interval_minutes = 60, close_threshold = 90,
+    update_command = "echo 'new'", clean_command = CLEAN, optimize_command = "nix-store --optimise",
+    display_mode = "always", running_color = "primary", close_color = "primary", launched_color = "primary",
+    stalled_color = "error", running_glyph = "", close_glyph = "", launched_glyph = "download", stalled_glyph = "alert-circle",
+}
+local INSTALLED = "/nix/var/nix/profiles/system/nixos-version"
+local files = { ["plugin.toml"] = '\nversion = "9.8.7"\n', [INSTALLED] = "27.05.20261216.23bf328\n" }
+local links = { "system", "system-907-link", "system-908-link", "system-909-link", "default" }
+local processes, terminals, hasTerminal = {}, {}, true
 local state, watchers = {}, {}
-local intervals, asked, headers, launched, logged, errors = {}, {}, {}, {}, {}, {}
+local intervals, asked, headers, launched, logged, notices, errors = {}, {}, {}, {}, {}, {}, {}
+local settingsOpened, vertical = 0, false
+local panelTree, panelTicks, panelOpen, barTree, barTooltip = nil, false, false, nil, nil
 local held = nil -- set to {} to answer by hand with release()
-local os = { clock = function() return mono end }
+local date, time = os.date, os.time
+local os = { clock = function() return mono end, time = time }
 
 local function write(value)
     if type(value) ~= "table" then
@@ -32,6 +44,10 @@ local web = {
     counts = { 157659, 2833, 247 },
     gate = { id = 357847233, finished = 0, buildstatus = 2, starttime = 1797584430, nixname = "nixos-27.05pre1144882.efeb377579cc" },
     parts = { ok = 204, failed = 0, waiting = 3 },
+    jobs = {
+        [205] = "nixos.iso_graphical.aarch64-linux", [206] = "nixos.tests.chromium.aarch64-linux",
+        [207] = "nixos.tests.firefox-esr-unwrapped.aarch64-linux",
+    },
     down = {},
 }
 
@@ -54,7 +70,7 @@ local function answer(url)
         local builds = {}
         local function add(count, finished, status)
             for _ = 1, count or 0 do
-                table.insert(builds, { id = #builds + 1, job = "job" .. #builds + 1, finished = finished, buildstatus = status })
+                table.insert(builds, { id = #builds + 1, job = web.jobs[#builds + 1] or "job" .. #builds + 1, finished = finished, buildstatus = status })
             end
         end
         add(web.parts.ok, 1, 0)
@@ -65,14 +81,20 @@ local function answer(url)
     error("asked for " .. url)
 end
 
+-- Noctalia hands state out as JSON: nobody shares a table.
+local function copy(value)
+    return if value == nil then nil else loadstring("return " .. write(value))()
+end
+
 local noctalia
 noctalia = {
     getConfig = function(key) return config[key] end,
     formatTime = function(pattern, at)
         return if pattern == "%s" then tostring(wall)
             elseif pattern == "%Y-%m" then string.format("%d-%02d", year, month)
-            else "at " .. (at or wall)
+            else (date("!" .. pattern:gsub("{:(.-)}", "%1"):gsub("%%%-", "%%"), at or wall):gsub(" 0", " "))
     end,
+    timeFormat = function() return "{:%H:%M}" end,
     tr = function(key, params)
         local text = TEXTS[key]
         assert(text ~= nil, "no text for " .. key)
@@ -81,11 +103,26 @@ noctalia = {
             return tostring(params[name])
         end))
     end,
+    trp = function(key, count, params)
+        params = if params ~= nil then table.clone(params) else {}
+        params.count = count
+        return noctalia.tr(key .. (if count == 1 then ".one" else ".other"), params)
+    end,
     log = function(message) table.insert(logged, message) end,
+    notify = function(_, message) table.insert(notices, message) end,
     notifyError = function(_, message) table.insert(errors, message) end,
     setUpdateInterval = function(milliseconds) table.insert(intervals, milliseconds) end,
-    commandExists = function() return true end,
+    openSettings = function() settingsOpened += 1 end,
     runAsync = function(command) table.insert(launched, command) return true end,
+    runInTerminal = function(script) table.insert(terminals, script) return hasTerminal end,
+    processMatches = function(callback, needle)
+        local found = false
+        for _, line in processes do
+            found = found or (" " .. line .. " "):find(needle, 1, true) ~= nil
+        end
+        callback(found)
+    end,
+    listDir = function(path) return if path == "/nix/var/nix/profiles" then links else nil end,
     readFile = function(path) return files[path] end,
     writeFile = function(path, text) files[path] = text return true end,
     pluginDataDir = function() return "/data" end,
@@ -114,16 +151,74 @@ noctalia = {
         return true
     end,
     state = {
-        get = function(key) return state[key] end,
+        get = function(key) return copy(state[key]) end,
         set = function(key, value)
-            state[key] = value
-            if watchers[key] ~= nil then
-                watchers[key](value)
+            state[key] = copy(value)
+            for _, watcher in watchers[key] or {} do
+                watcher(copy(value))
             end
         end,
-        watch = function(key, callback) watchers[key] = callback end,
+        watch = function(key, callback)
+            watchers[key] = watchers[key] or {}
+            table.insert(watchers[key], callback)
+        end,
     },
 }
+
+local ui = setmetatable({}, { __index = function(_, kind)
+    return function(props, children) return { kind = kind, props = props, children = children or {} } end
+end })
+local panel = {
+    render = function(tree) panelTree = tree end,
+    setNeedsFrameTick = function(needs) panelTicks = needs end,
+    close = function() panelOpen = false end,
+}
+local barWidget = {
+    render = function(tree) barTree = tree end,
+    setTooltip = function(text) barTooltip = text end,
+    isVertical = function() return vertical end,
+}
+
+-- Every node of a drawing, in reading order.
+local function nodes(tree, found)
+    found = found or {}
+    table.insert(found, tree)
+    for _, child in tree.children do
+        nodes(child, found)
+    end
+    return found
+end
+
+-- What a drawing says: its texts, and its glyphs by name.
+local function reads(tree)
+    local said = {}
+    for _, node in nodes(tree) do
+        if node.kind == "label" and node.props.text ~= "" then
+            table.insert(said, node.props.text)
+        elseif node.kind == "glyph" then
+            table.insert(said, `<{node.props.name}>`)
+        end
+    end
+    return table.concat(said, " | ")
+end
+
+-- A node by its key, its text or its glyph.
+local function find(tree, name)
+    for _, node in nodes(tree) do
+        if node.props.key == name or node.props.text == name or node.props.glyph == name then
+            return node
+        end
+    end
+    error("nothing is called " .. name)
+end
+
+-- Each entry has its own globals, as in Noctalia.
+local function entry(run)
+    local globals = setmetatable({}, { __index = getfenv(0) })
+    setfenv(run, globals)
+    run()
+    return globals
+end
 
 local function release()
     local waiting = held
@@ -138,7 +233,7 @@ local function wait(seconds)
     mono += seconds
 end
 
-local function status() return state.hydra_status end
+local function status() return state.hue_status end
 
 -- The requests made since the last call, as one string.
 local function since()

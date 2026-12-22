@@ -5,7 +5,7 @@ plugin_api = 22
 author = "goober"
 license = "MIT"
 icon = "server-bolt"
-description = "Shows NixOS and Nixpkgs channel readiness from Hydra gate status."
+description = "Tells if there is a NixOS update for you or how close Hydra is to one, and starts your own update and clean-up commands."
 deprecated = false
 tags = ["bar", "indicator", "nixos", "system"]
 dependencies = ["xdg-open"]
@@ -55,6 +55,28 @@ min = 1
 max = 100
 step = 1
 
+# Each command opens in a terminal that shows it and waits for Enter.
+[[setting]]
+key = "update_command"
+type = "string"
+label_key = "settings.update_command.label"
+description_key = "settings.update_command.description"
+default = ""
+
+[[setting]]
+key = "clean_command"
+type = "string"
+label_key = "settings.clean_command.label"
+description_key = "settings.clean_command.description"
+default = "sudo nix-env -p /nix/var/nix/profiles/system --delete-generations +5 && sudo nix-collect-garbage"
+
+[[setting]]
+key = "optimize_command"
+type = "string"
+label_key = "settings.optimize_command.label"
+description_key = "settings.optimize_command.description"
+default = "nix-store --optimise"
+
 [[service]]
 id = "status"
 entry = "service.luau"
@@ -63,15 +85,12 @@ entry = "service.luau"
 id = "hydra"
 entry = "widget.luau"
 
-  # API 14+ action defaults are visible and overridable in the widget editor.
-  # Middle click keeps Noctalia's built-in settings-open-widget default.
+  # Middle click keeps Noctalia's own default, the widget's settings.
   [widget.actions]
-  left = "plugin goober/hydra-update-examiner:status all refresh"
+  left = "panel-toggle goober/hydra-update-examiner:actions"
   right = "panel-toggle goober/hydra-update-examiner:actions"
 
-  # Presentation is intentionally widget-scoped: separate bar placements may
-  # use different text, colors, and glyphs. Noctalia's native searchable glyph
-  # picker is also currently available only in the widget editor.
+  # These belong to one place in the bar; another can look different.
   [[widget.setting]]
   key = "display_mode"
   type = "select"
@@ -88,62 +107,59 @@ entry = "widget.luau"
   key = "running_color"
   type = "color"
   label_key = "settings.colors.running"
-  default = "secondary"
+  default = "primary"
 
   [[widget.setting]]
   key = "stalled_color"
   type = "color"
   label_key = "settings.colors.stalled"
-  description_key = "settings.colors.stalled_description"
   default = "error"
 
   [[widget.setting]]
   key = "close_color"
   type = "color"
   label_key = "settings.colors.close"
-  description_key = "settings.colors.close_description"
-  default = "tertiary"
+  default = "primary"
 
   [[widget.setting]]
   key = "launched_color"
   type = "color"
   label_key = "settings.colors.launched"
-  description_key = "settings.colors.launched_description"
   default = "primary"
 
+  # Two of the glyphs are empty until the user names one, which only a text
+  # setting can be.
   [[widget.setting]]
   key = "running_glyph"
-  type = "glyph"
+  type = "string"
   label_key = "settings.glyphs.running"
-  description_key = "settings.glyphs.description"
-  default = "server-bolt"
+  description_key = "settings.glyphs.optional"
+  default = ""
 
   [[widget.setting]]
   key = "stalled_glyph"
   type = "glyph"
   label_key = "settings.glyphs.stalled"
-  description_key = "settings.glyphs.description"
-  default = "server-off"
+  default = "alert-circle"
 
   [[widget.setting]]
   key = "close_glyph"
-  type = "glyph"
+  type = "string"
   label_key = "settings.glyphs.close"
-  description_key = "settings.glyphs.description"
-  default = "server-spark"
+  description_key = "settings.glyphs.optional"
+  default = ""
 
   [[widget.setting]]
   key = "launched_glyph"
   type = "glyph"
   label_key = "settings.glyphs.launched"
-  description_key = "settings.glyphs.description"
-  default = "rocket"
+  default = "download"
 
 [[panel]]
 id = "actions"
 entry = "panel.luau"
-width = 300
-height = 300
+width = 422
+height = 244
 placement = "attached"
 position = "auto"
 open_near_click = true
