@@ -135,14 +135,10 @@ the source root containing `catalog.toml`.
 
 ## Controls and IPC
 
-- Left click: refresh, subject to a 30-second cooldown. A Refresh pressed while
-  a poll is already running (and more than 30 seconds into it) is not dropped:
-  it runs once, bypassing the caches, when that poll ends. Two exceptions: a
-  click inside the cooldown is refused, as it would be when idle, and a click
-  while the running poll is itself a Refresh with the same settings is covered
-  by it and does not start another. After a settings change (another channel,
-  say), the running Refresh is for the old settings, so the click is kept and
-  the poll for the new settings bypasses the caches too.
+- Left click: refresh, subject to a 30-second cooldown. A click during the
+  first 30 seconds of a check is refused, as it would be when idle. Later it
+  waits for that check to end and then runs once, unless that check is itself
+  a Refresh with the same settings.
 - Right click: open the native actions panel, with Refresh, Open Hydra, Polling
   settings, and Documentation commands.
 - Middle click: use Noctalia's built-in binding to open this placement's widget
@@ -256,7 +252,7 @@ deleted from handwritten configuration.
 | `nixpkgs-unstable` | `nixpkgs:unstable` | `unstable` |
 
 The exact-channel field is not a generic third-party Hydra URL. It accepts only
-the public NixOS/Nixpkgs channels mapped by the backend.
+the public NixOS/Nixpkgs channels listed above.
 
 ## Requirements
 

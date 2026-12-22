@@ -39,7 +39,7 @@ local function presentationText(state, text)
     -- widget's tooltip), but this panel has no tooltip; stale/error labels must
     -- agree with error chrome. `stalled` shares that chrome but is a live
     -- blocked-gate observation, so keep its real readiness percentage. `ERR`
-    -- is the fixed, untranslated token used by the helper/service protocol.
+    -- is the service's own fixed, untranslated token.
     if state == "stale" or state == "error" then
         return "ERR"
     end
