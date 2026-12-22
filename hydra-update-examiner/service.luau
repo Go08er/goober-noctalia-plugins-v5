@@ -15,7 +15,6 @@ local REFRESH_COOLDOWN_SECONDS = 30
 -- never below the chosen interval. Only checks the host's timer starts count
 -- when they fail; any check that succeeds returns to the interval.
 local MAX_BACKOFF_SECONDS = 3600
-local MAX_COUNTED_FAILURES = 16
 
 local VERSION = (noctalia.readFile("plugin.toml") or ""):match('\nversion = "(%d+%.%d+%.%d+)"\n')
 local USER_AGENT = "User-Agent: hydra-update-examiner"
@@ -47,7 +46,7 @@ local function channel()
 end
 
 local function threshold()
-    return math.clamp(tonumber(noctalia.getConfig("close_threshold")) or 90, 1, 100)
+    return tonumber(noctalia.getConfig("close_threshold")) or 90
 end
 
 local function publish()
@@ -175,7 +174,7 @@ check = function(kind, patient)
                 noctalia.log("hydra-update-examiner: " .. problem)
                 startedAt = nil -- "Check again" works at once then
                 if kind == "timer" then
-                    countFailures(math.min(failures + 1, MAX_COUNTED_FAILURES))
+                    countFailures(failures + 1)
                 end
             end
             if entry ~= nil then

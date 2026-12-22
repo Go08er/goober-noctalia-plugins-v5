@@ -622,6 +622,7 @@ Checked at 13:20.""")
             end
             equal(intervals[1], 600000)
             equal(fail(), 20) equal(fail("refresh"), 20) equal(fail(), 40) equal(fail(), 60) equal(fail(), 60)
+            for _ = 1, 1100 do fail() end equal(fail(), 60)              -- 2 ^ 1100 is no number any more
             web.down.evals = nil
             wait(3600) onIpc("refresh") equal(intervals[#intervals], 600000)
             fail() config.close_threshold = 80 onConfigChanged() equal(intervals[#intervals], 600000)
