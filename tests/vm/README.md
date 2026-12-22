@@ -19,7 +19,7 @@ inside the guest. Once every file is committed, `.#...` is equivalent.
 
 | Package | Coverage |
 | --- | --- |
-| `vm-test` | Hydra rendering, actions, hot reload, settings, and native searchable glyph picker |
+| `vm-test` | Hydra rendering, the panel and its buttons, a real terminal for Update, hot reload, settings, and native searchable glyph picker |
 | `vm-test-theme` | Live built-in scheme and dark/light transitions in both widgets and their already-open panels |
 | `vm-preview-companion` | Screenshots of the real Wall-in-One panel in 12 fixture states, dark and light, against a fake app and a fake `systemctl` |
 
@@ -50,16 +50,19 @@ service, widget, and panel IPC; hover rendering; all three hot-reload paths;
 correctly scoped polling and appearance settings; requests over HTTPS to a
 stand-in Hydra (`fake-hydra.nix`), and disabling the plugin during one;
 screenshots; keyboard opening of Noctalia's native searchable glyph menu;
-and rendered matching/no-match search results. Noctalia 5.1 and the pinned 5.2
-both host the picker inside Settings, so the test does not depend on the
-former popup-size log.
+and rendered matching/no-match search results. Noctalia 5.1 and later host the
+picker inside Settings, so the test does not depend on the former popup-size
+log.
 
-In this headless fixture, the initial unfiltered glyph grid appears blank,
-first observed on 5.1 and still so on the pinned 5.2.0; typing a search renders
-matching icons. The initial screenshot
-is retained for review. Passing search checks does not certify unfiltered
-browsing or resolve that host rendering issue; check it on a real desktop
-before recommending a shell upgrade.
+The panel test opens the real panel and presses its buttons with the keyboard.
+**Open Hydra** must reach `xdg-open`. **Update** must open a real terminal
+(`foot`) that waits for Enter before it runs the command; a second press while
+it is open must start nothing; and when the command ends, HUE must read the
+installed version again and show it as up to date.
+
+The initial unfiltered glyph grid looked blank in this headless fixture on 5.1
+and 5.2.0. On the pinned 5.8.0 it no longer does. The initial screenshot is
+still retained for review, and the test checks only search results.
 
 The headless compositor has no physical pointer, so the hover probe calls the
 production `onHover(true)` callback through a temporary guest-only hot reload.
