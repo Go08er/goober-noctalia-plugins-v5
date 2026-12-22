@@ -612,7 +612,7 @@ Checked at 13:20.""")
             assert(status().problem:find("Could not find the current stable", 1, true)) equal(since(), "revision revision revision")
         """, "config.channel_preset = 'nixos-stable'")
 
-    def test_failed_checks_wait_longer(self) -> None:
+    def test_failed_checks_are_tried_again(self) -> None:
         self.service("""
             local function fail(kind)
                 web.down.evals = true
@@ -621,14 +621,24 @@ Checked at 13:20.""")
                 return intervals[#intervals] / 60000
             end
             equal(intervals[1], 600000)
-            equal(fail(), 20) equal(fail("refresh"), 20) equal(fail(), 40) equal(fail(), 60) equal(fail(), 60)
+            equal(fail(), 2) equal(fail("refresh"), 2) equal(fail(), 4) equal(fail(), 8) equal(fail(), 16)
+            equal(fail(), 32) equal(fail(), 60) equal(fail(), 60)
             for _ = 1, 1100 do fail() end equal(fail(), 60)              -- 2 ^ 1100 is no number any more
             web.down.evals = nil
             wait(3600) onIpc("refresh") equal(intervals[#intervals], 600000)
-            fail() config.close_threshold = 80 onConfigChanged() equal(intervals[#intervals], 600000)
+            equal(fail("refresh"), 2)
+            web.down.evals = nil
+            config.close_threshold = 80 onConfigChanged() equal(intervals[#intervals], 600000)
             config.refresh_interval_minutes = 1440
-            onConfigChanged() equal(fail(), 1440)
+            onConfigChanged() for _ = 1, 9 do fail() end equal(fail(), 1024) equal(fail(), 1440)
         """, "config.refresh_interval_minutes = 10")
+        # Wi-Fi that comes up after the login: the first check counts too.
+        self.service("""
+            equal(status().offline, true) equal(intervals[#intervals], 120000)
+            web.down = {}
+            wait(120) update()
+            equal(status().offline, false) equal(intervals[#intervals], 3600000)
+        """, "web.down = { revision = true, evals = true }")
 
     def test_refresh_during_a_check(self) -> None:
         self.service("""

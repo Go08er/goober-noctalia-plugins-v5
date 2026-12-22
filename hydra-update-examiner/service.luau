@@ -11,10 +11,11 @@ local COMMAND_KEY = "hydra_command"
 local INSTALLED = "/nix/var/nix/profiles/system/nixos-version"
 local SAVED_FORMAT = 1
 local REFRESH_COOLDOWN_SECONDS = 30
--- Each failed automatic check in a row doubles the wait, up to an hour and
--- never below the chosen interval. Only checks the host's timer starts count
--- when they fail; any check that succeeds returns to the interval.
-local MAX_BACKOFF_SECONDS = 3600
+-- After a failed check HUE tries again in 2 minutes, then 4, 8 and so on, up to
+-- an hour or the chosen interval, whichever is longer. A failed "Check again"
+-- doesn't lengthen the wait; any check that succeeds returns to the interval.
+local FIRST_RETRY_SECONDS = 120
+local LAST_RETRY_SECONDS = 3600
 
 local VERSION = (noctalia.readFile("plugin.toml") or ""):match('\nversion = "(%d+%.%d+%.%d+)"\n')
 local USER_AGENT = "User-Agent: hydra-update-examiner"
@@ -71,7 +72,10 @@ end
 
 local function applyInterval()
     local seconds = math.clamp(tonumber(noctalia.getConfig("refresh_interval_minutes")) or 60, 1, 1440) * 60
-    noctalia.setUpdateInterval(math.max(seconds, math.min(seconds * 2 ^ failures, MAX_BACKOFF_SECONDS)) * 1000)
+    if failures > 0 then
+        seconds = math.min(FIRST_RETRY_SECONDS * 2 ^ (failures - 1), math.max(seconds, LAST_RETRY_SECONDS))
+    end
+    noctalia.setUpdateInterval(seconds * 1000)
 end
 
 local function countFailures(count)
@@ -173,9 +177,7 @@ check = function(kind, patient)
                 problem, badChannel = noctalia.tr("errors." .. errorKey, errorParams), errorKey == "unsupported_channel"
                 noctalia.log("hydra-update-examiner: " .. problem)
                 startedAt = nil -- "Check again" works at once then
-                if kind == "timer" then
-                    countFailures(failures + 1)
-                end
+                countFailures(if kind == "timer" then failures + 1 else math.max(failures, 1))
             end
             if entry ~= nil then
                 save()

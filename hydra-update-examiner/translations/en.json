@@ -156,7 +156,7 @@
       "label": "Optimize command"
     },
     "refresh": {
-      "description": "How often HUE asks Hydra. Under an hour, the wait doubles while checks keep failing, up to an hour.",
+      "description": "How often HUE asks Hydra. After a failed check it tries again in 2 minutes, then in 4, 8 and so on.",
       "label": "Refresh minutes"
     },
     "update_command": {
