@@ -411,8 +411,9 @@ function M.updateReady(entry, version)
         return false
     end
     local began = entry.evaluation.began or {}
-    local installedAt, channelAt = nil, began[entry.channelRevision]
+    local installedAt, oldest = nil, math.huge
     for revision, at in began do
+        oldest = math.min(oldest, at)
         if revision:sub(1, #installed) == installed then
             installedAt = at
         end
@@ -420,9 +421,10 @@ function M.updateReady(entry, version)
     local year, month, day = version:match("%.(%d%d%d%d)(%d%d)(%d%d)%.")
     if installedAt == nil and year ~= nil then
         -- Hydra never built it; it can be from any time of that day.
-        installedAt = os.time({ year = year, month = month, day = day }) + DAY
+        installedAt = os.time({ year = year, month = month, day = day, hour = 0 }) + DAY
     end
-    return installedAt == nil or channelAt == nil or installedAt < channelAt
+    -- A channel that isn't in the list has been where it is for longer.
+    return installedAt == nil or installedAt < (began[entry.channelRevision] or oldest)
 end
 
 local function situation(entry, blockers, rest)

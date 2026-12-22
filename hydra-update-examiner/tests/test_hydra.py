@@ -211,8 +211,10 @@ Checked at 13:20.""")
             equal(ready(NEW, "27.05.20261218.efeb377"), false)
             equal(ready(OLD, "27.05.20261218.efeb377"), false)          -- installed is ahead of the channel
             equal(ready(OLD, "27.05.20261220.1234567"), false)          -- not from this channel, but newer
+            equal(ready(NEW, "27.05.20261217.1234567"), true)           -- the channel's is from the next morning
             equal(ready(NEW, "27.05.20261210.1234567"), true)
-            equal(ready(OTHER, "27.05.20261216.23bf328"), true)         -- Hydra's list doesn't reach back that far
+            equal(ready(OTHER, "27.05.20261216.23bf328"), false)        -- the channel is behind all that Hydra lists
+            equal(ready(OTHER, "27.05.20261210.1234567"), true)
             equal(ready(NEW, "27.05.1234567"), true)
             equal(ready(NEW, "27.05.20261216.dirty"), nil)
             equal(ready(NEW, "27.05pre-git"), nil)
