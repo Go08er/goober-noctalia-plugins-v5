@@ -1,243 +1,110 @@
 # Hydra Update Examiner
 
-Native Noctalia v5 port of the Hydra Update Examiner bar widget. It estimates
-how close a NixOS or Nixpkgs channel is to publishing its next update.
+Hydra Update Examiner (HUE) tells you if there is a NixOS update for you. If
+not yet, it shows how close Hydra is to one. One click starts your own update,
+clean-up or optimize command in a terminal.
 
 ## Plugin
 
 | Field | Value |
 | --- | --- |
 | ID | `goober/hydra-update-examiner` |
-| Entries | Bar widget: `hydra`; actions panel: `actions`; service: `status` |
+| Entries | Bar widget `hydra`, panel `actions`, service `status` |
 
-The singleton service polls Hydra once for all widget placements. Channel,
-refresh, and threshold controls are plugin-wide; text, colors, glyphs, and
-gesture bindings belong to each bar placement.
+## Requirements
 
-## What it does
+- Noctalia v5.0.0-beta.8 or later (plugin API 22). Older Noctalia versions get
+  HUE 0.4.3.
+- `xdg-open`, for opening Hydra in the browser.
+- Tested on Noctalia 5.0.0-beta.8, 5.2.0 and 5.8.0, on Sway. Not tested on
+  niri.
 
-The plugin checks public NixOS channel and Hydra endpoints. It displays a
-readiness score in the bar and switches to `Launched` when the latest visible
-evaluation revision matches the published channel revision.
+## What you see
 
-The score combines:
+**In the bar:** a small bar and how many builds are left, such as `15` or
+`6.2k`. A download icon means an update is ready. A warning means a blocker
+failed. A crossed-out cloud means HUE can't reach Hydra. Hover for details.
+Left or right click opens the panel. Middle click opens the widget's settings.
 
-- Candidate evaluation progress.
-- Channel-gate status, such as `tested` or `unstable`.
-- Failed and pending gate constituent builds.
-- The published revision from `channels.nixos.org`.
+**In the panel:**
 
-This is a heuristic. Hydra does not publish a single authoritative estimate of
-when a channel will advance.
+- A title that answers the question: *Up to date*, *15 blockers to go*,
+  *Blockers passed*, *Update ready*, *A blocker failed* or *Can't reach Hydra*.
+  One line below it says more.
+- Two bars. **Blocking** counts the builds that must all pass before the
+  channel can move. **Non-blocking** counts everything else Hydra builds.
+- Three buttons: **Update**, **Clean** and **Optimize**. Each one always works.
+  Update is filled in when an update is ready.
+- Three small buttons: check again, open Hydra in the browser, and settings.
+- Tooltips have the details: the installed version, the last check, and what
+  Clean would remove.
 
-## v5 architecture
-
-- `service.luau` is a singleton that decides when to check, keeps the last
-  answer, and publishes one status for everything else.
-- `lib/hydra.luau` makes the requests, reads the answers and scores them. It
-  reports facts and stable keys; the service builds all text from
-  `translations/`.
-- `widget.luau` is a thin bar client watching the shared status channel.
-- `panel.luau` is the native attached action surface opened by right click.
-- `plugin.toml` generates native settings UI; there is no QML settings page.
-
-Everything runs inside Noctalia: a check starts no processes.
-
-One service feeds every widget placement, avoiding duplicate requests when the
-widget appears on multiple bars or monitors. Failed refreshes retain the last
-successful result and Hydra link in shared state, expose last-known details in
-the widget tooltip, mark the current result stale, and render `ERR` with the
-configured blocked/error presentation.
+*Update ready* means the channel is newer than the newest NixOS version you
+have installed. HUE reads that from
+`/nix/var/nix/profiles/system/nixos-version`, so it is also right after a
+rebuild without a restart.
 
 ## Usage
 
-Add the published repository as a custom Noctalia v5 Git source, then enable
-the plugin:
+Add this repository as a Git source in Noctalia, then enable the plugin:
 
 ```bash
 noctalia msg plugins source add goober-v5 git https://github.com/Go08er/goober-noctalia-plugins-v5
 noctalia msg plugins enable goober/hydra-update-examiner
-noctalia msg plugins list
 ```
 
-Then add `goober/hydra-update-examiner:hydra` through the bar widget picker.
-The equivalent graphical flow is **Settings** → **Plugins** → add source:
-choose **Git**, name it `goober-v5`, enter
-<https://github.com/Go08er/goober-noctalia-plugins-v5>, and enable
-`goober/hydra-update-examiner` after the source loads.
+Or use **Settings** → **Plugins** → add source: choose **Git**, name it
+`goober-v5`, and enter the URL above.
 
-For a declarative configuration, the relevant shape is:
+Then add `goober/hydra-update-examiner:hydra` to your bar with the widget
+picker.
 
-```toml
-[plugins]
-enabled = ["goober/hydra-update-examiner"]
-auto_update = "none"
+### Set your commands
 
-[[plugins.source]]
-name = "goober-v5"
-kind = "git"
-location = "https://github.com/Go08er/goober-noctalia-plugins-v5"
-enabled = true
+Open the plugin's settings: the gear in the panel, or **Settings** →
+**Plugins**. Set the commands for the three buttons:
 
-[widget.hydra-readiness]
-type = "goober/hydra-update-examiner:hydra"
-display_mode = "on_hover"
-running_glyph = "server-bolt"
+| Setting | Default |
+| --- | --- |
+| Update command | empty |
+| Clean command | `sudo nix-env -p /nix/var/nix/profiles/system --delete-generations +5 && sudo nix-collect-garbage` |
+| Optimize command | `nix-store --optimise` |
 
-[plugin_settings."goober/hydra-update-examiner"]
-refresh_interval_minutes = 60
-```
+A typical update command is `sudo nixos-rebuild switch --upgrade`. Until you
+set one, **Update** opens the settings.
 
-Add `hydra-readiness` to the desired bar section using your existing bar
-configuration. Retain any other `[[plugins.source]]` entries you use when
-managing the configuration declaratively.
+A click opens a terminal. It shows the command and runs it only after you press
+Enter. When the command ends, the result stays until you press Enter again. A
+second click while that terminal is open starts nothing.
 
-`plugins.auto_update` is a global setting, not an HUE-only preference. Set it
-to `"all"` only if you explicitly want automatic updates for enabled Git sources,
-including other plugins. App-dependent plugins such as Wall-in-One still need
-compatible app and companion versions.
+HUE uses Noctalia's terminal. If none is found, set `TERMINAL` to the name of
+yours.
 
-Refresh the Git source with the Settings source refresh control or:
-
-```bash
-noctalia msg plugins update goober-v5
-```
-
-After an update, restart Noctalia (or disable and enable the plugin). Noctalia
-replaces the plugin's files in place but keeps the running service on its old
-code, and a 0.4.3 service looks for a helper script that 0.5.0 no longer has:
-until the restart, every check says that the helper is missing.
-
-To stop using HUE, disable just this plugin:
-
-```bash
-noctalia msg plugins disable goober/hydra-update-examiner
-```
-
-Keep the `goober-v5` source if you use the Wall-in-One companion or any other
-plugin from it. Removing the source removes its managed checkout and makes
-all of its plugins unavailable, not just HUE. Only if you no longer use any of
-them, disable the remaining plugins first, then optionally remove the source:
-
-```bash
-noctalia msg plugins source remove goober-v5
-```
-
-For development, clone the repository and use its root as a path source instead:
-
-```bash
-noctalia msg plugins source add goober-v5-dev path /absolute/path/to/goober-noctalia-plugins-v5
-noctalia msg plugins enable goober/hydra-update-examiner
-```
-
-Do not use `hydra-update-examiner/` itself as the path source: Noctalia expects
-the source root containing `catalog.toml`.
-
-## Controls and IPC
-
-- Left click: refresh, subject to a 30-second cooldown. A click during the
-  first 30 seconds of a check is refused, as it would be when idle. Later it
-  waits for that check to end and then runs once, unless that check is itself
-  a Refresh with the same settings.
-- Right click: open the native actions panel, with Refresh, Open Hydra, Polling
-  settings, and Documentation commands.
-- Middle click: use Noctalia's built-in binding to open this placement's widget
-  settings.
-
-Left and right are native plugin action defaults, while middle is Noctalia's
-host default. All three are visible and independently overridable in this
-placement's **Actions** section.
-
-The singleton service can also be driven directly:
-
-```bash
-noctalia msg plugin goober/hydra-update-examiner:status all refresh
-noctalia msg plugin goober/hydra-update-examiner:status all force-refresh
-noctalia msg plugin goober/hydra-update-examiner:status all open
-```
-
-Both refresh IPC actions ignore the ages below and look at a finished gate
-again; `force-refresh` also bypasses the 30-second click cooldown. Scheduled
-checks keep to the ages.
-
-The actions panel is also addressable for testing or automation:
-
-```bash
-noctalia msg panel-toggle goober/hydra-update-examiner:actions
-noctalia msg plugin goober/hydra-update-examiner:actions all documentation
-```
+A shell alias works if you ask the shell to load it, for example
+`bash -ic 'my-alias'`.
 
 ## Settings
 
-Hydra follows Noctalia v5's two settings scopes instead of duplicating the same
-controls in both menus.
+The plugin settings apply to every HUE widget:
 
-Open the plugin's gear under **Settings** → **Plugins**, or choose **Polling
-settings** in the right-click panel, for the four values owned by the singleton
-service:
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Channel | NixOS unstable | The channel to follow. See [Supported channels](#supported-channels). |
+| Exact channel | empty | A channel name such as `nixos-26.05`, used when Channel is "Exact channel". |
+| Refresh minutes | 60 | How often HUE asks Hydra, from 1 to 1440. |
+| Nearly done at | 90 | From this percentage of finished builds on, HUE asks about the blockers more often. |
+| Update, Clean, Optimize command | see above | What the three buttons run. |
 
-| Setting | Type | Default | Description |
-| --- | --- | --- | --- |
-| `channel_preset` | `select` | `nixos-unstable` | Selects a supported NixOS or Nixpkgs channel, or exposes `custom_channel`. |
-| `custom_channel` | `string` | empty | Exact supported channel name used only when `channel_preset` is `custom`; this is not an arbitrary Hydra URL. |
-| `refresh_interval_minutes` | `int` | `60` | Poll interval in minutes, from 1 through 1440. An interval under an hour doubles while checks keep failing, up to an hour (see [Network behavior and limitations](#network-behavior-and-limitations)); at 60 minutes or more the wait never grows. A settings change or a successful Refresh returns to this interval. |
-| `close_threshold` | `int` | `90` | Readiness percentage, from 1 through 100, at which the close state begins. |
+Each widget in the bar has its own settings. Middle-click it to open them:
 
-### Widget appearance and glyph picker
-
-Middle-click a Hydra widget to open that placement's settings. If its normal
-middle-click binding was changed, open the widget's gear under **Settings** →
-**Bar**. All presentation controls are together there:
-
-| Setting | Type | Default | Description |
-| --- | --- | --- | --- |
-| `display_mode` | `select` | `always` | `on_hover`, `always`, or `icon_only` readiness text for this placement. |
-| `running_color` | `color` | `secondary` | Normal-progress color for this placement. |
-| `stalled_color` | `color` | `error` | Blocked, stale, or error color for this placement. |
-| `close_color` | `color` | `tertiary` | Near-readiness color for this placement. |
-| `launched_color` | `color` | `primary` | Publication color for this placement. |
-| `running_glyph` | `glyph` | `server-bolt` | Normal-progress glyph selected with the adjacent picker button. |
-| `stalled_glyph` | `glyph` | `server-off` | Blocked, stale, or error glyph selected with the adjacent picker button. |
-| `close_glyph` | `glyph` | `server-spark` | Near-readiness glyph selected with the adjacent picker button. |
-| `launched_glyph` | `glyph` | `rocket` | Publication glyph selected with the adjacent picker button. |
-
-Press the button adjacent to a glyph field to open Noctalia's searchable
-**Pick a Glyph** menu. The picker is not arbitrarily restricted by Hydra:
-Noctalia v5 currently attaches it to widget-scoped glyph controls, while a
-root plugin `glyph` setting renders as a text field. Keeping glyphs here gives
-the complete native picker and lets two Hydra placements deliberately look
-different.
-
-Click, scroll, and thumb-button bindings are also per placement in the same
-widget editor. This is the v5 convention: service configuration is shared by
-the plugin, while presentation and gestures describe a particular bar widget.
-
-Noctalia sends pointer enter/leave events to the widget, so `on_hover` behaves
-like v4: the glyph remains visible and the readiness text expands only while
-the pointer is over the widget.
-
-### Migrating v4 appearance
-
-Noctalia cannot import the old values automatically because v4 used a different
-plugin ID, settings store, and camelCase key names. Re-enter appearance values
-in each widget's settings using this mapping:
-
-| v4 key | v5 target |
+| Setting | Default |
 | --- | --- |
-| `percentDisplayMode` | Widget `display_mode` (`onhover` → `on_hover`, `alwaysShow` → `always`, `alwaysHide` → `icon_only`) |
-| `runningColor` | Widget `running_color` |
-| `stalledColor` | Widget `stalled_color` |
-| `closeColor` | Widget `close_color` |
-| `launchedColor` | Widget `launched_color` |
-| `runningIcon` | Widget `running_glyph`, selected with the native picker |
-| `stalledIcon` | Widget `stalled_glyph`, selected with the native picker |
-| `closeIcon` | Widget `close_glyph`, selected with the native picker |
-| `launchedIcon` | Widget `launched_glyph`, selected with the native picker |
-
-V0.4.0 removes the temporary `shared_*` appearance settings and the two
-inheritance switches from v0.2/v0.3. Existing local `display_mode`, color, and
-glyph values remain the active widget settings; obsolete shared keys can be
-deleted from handwritten configuration.
+| Number: always, under the pointer, or never | always |
+| Color, Color when nearly done, Color when an update is ready | `primary` |
+| Color when a blocker failed | `error` |
+| Glyph when an update is ready | `download` |
+| Glyph when a blocker failed | `alert-circle` |
+| Glyph, Glyph when nearly done | empty (no glyph) |
 
 ## Supported channels
 
@@ -251,79 +118,67 @@ deleted from handwritten configuration.
 | `nixos-YY.MM-small` | `nixos:release-YY.MM-small` | `tested` |
 | `nixpkgs-unstable` | `nixpkgs:unstable` | `unstable` |
 
-The exact-channel field is not a generic third-party Hydra URL. It accepts only
-the public NixOS/Nixpkgs channels listed above.
+The exact channel must be one of these names. It is not a Hydra URL.
+`nixos-stable` means the newest May or November release. Until that release
+exists, the one before it stands in.
 
-## Requirements
-
-Noctalia with plugin API level 22 (`v5.0.0-beta.8`) or newer, for Luau modules.
-Older hosts keep HUE 0.4.3. The only command it needs is `xdg-open`, for **Open
-Hydra** and **Documentation**.
-
-Run the tests, which never contact Hydra, with:
+## Commands for scripts
 
 ```bash
-python3 tests/test_hydra.py
+noctalia msg plugin goober/hydra-update-examiner:status all refresh
+noctalia msg plugin goober/hydra-update-examiner:status all force-refresh
+noctalia msg plugin goober/hydra-update-examiner:status all open
+noctalia msg panel-toggle goober/hydra-update-examiner:actions
 ```
 
-## Network behavior and limitations
+| Command | Does |
+| --- | --- |
+| `refresh` | Checks again now, like the check-again button. Ignored within 30 seconds of the last check. |
+| `force-refresh` | The same, without the 30-second wait. |
+| `open` | Opens the channel's evaluations on Hydra in the browser. |
+| `panel-toggle` | Opens or closes the panel. |
 
-HUE makes read-only public requests to `channels.nixos.org` (which redirects to
-`releases.nixos.org`) and `hydra.nixos.org`, over HTTPS, one after the other. A
-full check is four requests and about 200 KB:
+## Limits you may notice
 
-| Request | Gives | Asked again after |
-| --- | --- | --- |
-| The channel's `git-revision` | The published revision | 6 hours; 1 minute while a passed evaluation waits to be published |
-| The jobset's evaluation list (30 KB) | The newest evaluation, its revision and its job counts | 1 minute; 5 minutes once it is published or its gate has finished |
-| The gate job | Whether the gate waits, runs, passed or failed | 2 hours; 5 minutes near the end |
-| The gate's constituents | Which builds failed or still wait | 6 hours; 15 minutes near the end; at once when the gate changes |
+- After a failed check, for example at login before the network is up, HUE
+  waits the normal interval. Check again to do it at once.
+- An update can show up to 6 hours late if HUE never saw the blockers pass.
+- When Hydra can't be reached, the last answer stays, with its time.
+- Clean keeps the 5 newest versions and the running one. Boot menu entries of
+  removed versions go with the next rebuild.
+- On Noctalia 5.0.0-beta.8 the number in the bar has the normal text color.
 
-"Near the end" means that finished jobs have reached the close threshold, or
-that the gate has failed. A published evaluation needs no gate requests. These
-ages are the least time between two requests, not a schedule: HUE checks once
-per refresh interval. **Refresh** ignores the ages, but not the 30-second click
-cooldown.
+## Moving from 0.4.3
 
-Pending jobs are the ones Hydra lists as queued. Up to 0.4.3 HUE also counted
-every job that is new in an evaluation as pending, finished or not.
+- After the update, restart Noctalia (or disable and enable the plugin). Until
+  then, every check says that the helper is missing.
+- The readiness score, "Launched", "ERR" and the Documentation button are gone,
+  and so is `noctalia msg plugin goober/hydra-update-examiner:actions all
+  documentation`.
+- Left click now opens the panel instead of checking again.
+- The default colors and glyphs changed. Values you set yourself keep working.
+- HUE no longer needs `bash`, `curl`, `jq` or the other helper commands. Only
+  `xdg-open` is left.
+- `~/.cache/hydra-update-examiner/` is no longer used and can be deleted.
 
-Hydra can restart a finished build under the same number, so a finished gate is
-looked at again 2, 4 and 8 hours later. If its constituents cannot be read, they
-are asked for three times, at least 15 minutes apart.
+From the v4 plugin: Noctalia can't carry the settings over. Set them again in
+each widget's settings. `percentDisplayMode` is now the widget's Number setting;
+the v4 color and icon keys are the widget's color and glyph settings.
 
-`nixos-stable` and `nixos-stable-small` mean the newest May or November release.
-Until that release exists, the one before it stands in and HUE looks again once
-a day.
+## How it works
 
-When Hydra cannot be reached, the last answer stays visible with its age, and
-the interval doubles with each automatic check that fails, up to an hour and
-never below the one you chose. Checks at startup, after a settings change or
-from **Refresh** do not lengthen it, and any check that succeeds resets it.
+HUE asks `channels.nixos.org` and `hydra.nixos.org` over HTTPS from inside
+Noctalia; it starts no programs. A full check is four requests and about
+212 KB. Each request names the plugin and this repository in its User-Agent.
+The last answer is kept in `state.json` in the plugin's data folder, so it shows
+at once after a restart.
 
-Every request names the plugin, its version and this repository:
-`hydra-update-examiner/<version> (+https://github.com/Go08er/goober-noctalia-plugins-v5)`,
-so the operators can tell its requests apart and reach the author. It carries no
-user data, and there is no setting to turn it off. The servers also see your IP
-address, as with any request.
-
-The last answer is kept in `state.json` in the plugin's own data folder
-(`~/.local/state/noctalia/plugins/data/goober/hydra-update-examiner/`), so a
-restarted Noctalia shows it at once. It is safe to delete. HUE 0.4.3 and older
-used `~/.cache/hydra-update-examiner/`, which can be deleted as well. Two
-Noctalia sessions each keep their own answer and check on their own.
+Tests, which never contact Hydra: `python3 tests/test_hydra.py`.
 
 ## Development note
 
-The v5 port was prepared with OpenAI Codex assistance. It is available as a
-standalone custom Git source and has not been submitted to an upstream
-Noctalia catalog. The native beta.7/API 15 integration gate passed on
-2026-07-31, including shared and local presentation, hover rendering, the
-attached panel, its documentation and scoped-settings actions, hot reload, and
-clean shutdown. The v0.3.0 harness additionally captures the widget settings
-surface and opens Noctalia's native searchable **Pick a Glyph** menu. V0.4.0
-streamlined the settings scopes; the request-budget refactor retains that
-presentation while replacing the backend polling lifecycle.
+The v5 port was prepared with OpenAI Codex assistance. It is available as a standalone custom Git source and has not been
+submitted to an upstream Noctalia catalog.
 
 ## License
 
