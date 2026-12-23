@@ -433,8 +433,10 @@ Checked at 13:20.""")
             "no-such-command-of-hue": [missing],
             # As sudo asks for a password.
             """sh -c 'printf "Password: "; read -r word < /dev/tty; echo "got $word"'""": ["Password: ", ("secret\r", "got secret\n"), done],
-            "echo begun && sleep 60": ["begun", ("\x03", f"{stopped}130. {close}")],
         }
+        interrupted = {"echo begun && sleep 60": ["begun", ("\x03", stopped), close]}
+        # `sh` ends with its command then, and the window closes.
+        closes = {"echo begun && sleep 60": ["begun", ("\x03", None)]}
         aliases = {
             "upg": ["overview", "aliased\n", done],
             "upg && upf 'a  b' && echo not this": ["overview", "aliased\n", "<a  b>\n", f"{stopped}3. {close}"],
@@ -443,16 +445,16 @@ Checked at 13:20.""")
         nested = {
             "bash -ic 'upg'": ["aliased\n", done],
             "bash -ic 'upf x'": ["<x>\n", f"{stopped}3. {close}"],
-            "bash -ic 'echo begun; sleep 60'": ["begun", ("\x03", f"{stopped}130. {close}")],
+            "bash -ic 'echo begun; sleep 60'": ["begun", ("\x03", stopped), close],
         }
         cases = {
-            "bash": always | aliases | nested,
-            "zsh": always | aliases | nested,
-            "fish": always | aliases | nested,
-            "nu": always | aliases,                                      # has no `-ic`: bash runs it
-            "gone": always | aliases,                                    # isn't there: the same
-            "no bash": always | {"upg": [missing]},
-            "switched off": always | nested | {"upg": [missing]},
+            "bash": always | interrupted | aliases | nested,
+            "zsh": always | interrupted | aliases | nested,
+            "fish": always | interrupted | aliases | nested,
+            "nu": always | interrupted | aliases,                                      # has no `-ic`: bash runs it
+            "gone": always | interrupted | aliases,                      # isn't there: the same
+            "no bash": always | closes | {"upg": [missing]},
+            "switched off": always | closes | nested | {"upg": [missing]},
         }
         for name, commands in cases.items():
             shell = shutil.which(name if name in ("zsh", "fish") else "bash")
@@ -482,9 +484,15 @@ Checked at 13:20.""")
                             self.assertEqual(terminal.marked(), 1)       # it runs
                             terminal.press(step[0])
                             step = step[1]
+                        if step is None:
+                            self.assertTrue(terminal.ended())
+                            break
                         before = terminal.until(step)
                         if name in ("no bash", "switched off") and command == "upg":
                             self.assertNotIn("overview", before)
+                    if terminal.pid == 0:
+                        terminal.close()
+                        continue
                     self.assertEqual(terminal.marked(), 0)               # it has run
                     self.assertEqual(os.waitpid(terminal.pid, os.WNOHANG)[0], 0)  # the window is still open
                     told = (Path(folder) / "told").read_text()
@@ -498,6 +506,9 @@ Checked at 13:20.""")
     def test_closing_the_window_runs_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             self.terminal("touch closed", folder).close()
+            terminal = self.terminal("touch closed", folder)
+            terminal.press("\x03")
+            self.assertTrue(terminal.ended())
             self.assertFalse((Path(folder) / "closed").exists())
 
     def test_the_glide(self) -> None:
