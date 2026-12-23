@@ -92,6 +92,7 @@
     "ask": "Press Enter to run this, or close the window.",
     "close": "Press Enter to close.",
     "done": "Done.",
+    "not_found": "A command wasn't found. Check \"{setting}\" in HUE's settings.",
     "stopped": "Stopped with exit code"
   },
   "channels": {
@@ -125,7 +126,7 @@
       "label": "Channel"
     },
     "clean_command": {
-      "description": "Opens in a terminal and waits for Enter. +5 keeps the five newest versions.",
+      "description": "As you type it in your terminal, aliases too. HUE opens one and waits for Enter. +5 keeps the five newest versions.",
       "label": "Clean command"
     },
     "close_threshold": {
@@ -154,7 +155,7 @@
       "stalled": "Glyph when a blocker failed"
     },
     "optimize_command": {
-      "description": "Opens in a terminal and waits for Enter.",
+      "description": "As you type it in your terminal, aliases too. HUE opens one and waits for Enter.",
       "label": "Optimize command"
     },
     "refresh": {
@@ -162,7 +163,7 @@
       "label": "Refresh minutes"
     },
     "update_command": {
-      "description": "Opens in a terminal and waits for Enter. For example: sudo nixos-rebuild switch --upgrade",
+      "description": "As you type it in your terminal, aliases too. HUE opens one and waits for Enter. For example: sudo nixos-rebuild switch --upgrade",
       "label": "Update command"
     }
   }

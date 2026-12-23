@@ -6,15 +6,22 @@ local PROFILES = "/nix/var/nix/profiles"
 -- A new terminal needs a moment before it can be found among the processes.
 local OPENING_SECONDS = 3
 
+-- The command runs in the user's own shell, started as their terminal starts it,
+-- so it knows their aliases. Such a shell takes the terminal for itself; `set -m`
+-- makes this one take it back for the last Enter.
 -- Only while the command waits or runs does a process carry "hue-update" as a
 -- word of its own, so that is what a second click looks for. The text here
--- must never have that word: `$hue-update` is joined by the shell.
+-- must never have that word: `$hue-update` is joined by the shell. The last
+-- `exit` keeps that process until the command has ended.
 local SCRIPT = [[hue=hue
-sh -c 'printf "\n  %%s\n\n%%s" "$1" "$2"; read -r _ && eval "$1"' "$hue-%s" %s %s
+set -m
+sh -c 'printf "\n  %%s\n\n%%s" "$1" "$2"; read -r _ || exit
+case ${SHELL##*/} in bash | zsh | fish) "$SHELL" -ic "$1" ;; *) eval "$1" ;; esac
+exit $?' "$hue-%s" %s %s
 code=$?
 noctalia msg plugin goober/hydra-update-examiner:status all status >/dev/null 2>&1
-if [ $code = 0 ]; then printf "\n%%s" %s; else printf "\n%%s" %s"$code. "; fi
-printf "%%s" %s
+case $code in 0) end=%s ;; 127) end=%s ;; *) end=%s"$code." ;; esac
+printf "\n%%s %%s" "$end" %s
 read -r _]]
 
 local M = {}
@@ -39,7 +46,8 @@ function M.script(job, command)
         job.name,
         quote(command),
         quote(noctalia.tr("terminal.ask")),
-        quote(noctalia.tr("terminal.done") .. " "),
+        quote(noctalia.tr("terminal.done")),
+        quote(noctalia.tr("terminal.not_found", { setting = noctalia.tr("settings." .. job.setting .. ".label") })),
         quote(noctalia.tr("terminal.stopped") .. " "),
         quote(noctalia.tr("terminal.close"))
     )
