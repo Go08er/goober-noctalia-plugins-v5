@@ -54,7 +54,7 @@ end
 function M.script(job, command)
     return string.format(
         SCRIPT,
-        if noctalia.getConfig("use_my_shell") then OWN_SHELL else "",
+        if noctalia.getConfig("use_my_shell") ~= false then OWN_SHELL else "",
         job.name,
         quote(command),
         quote(noctalia.tr("terminal.ask")),
