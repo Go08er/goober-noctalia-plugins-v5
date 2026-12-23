@@ -159,13 +159,15 @@ not delete an independently cloned development checkout.
 An update that Noctalia applies while it runs (the refresh control, `plugins
 update`, or `plugins.auto_update = "all"`) replaces the plugin's directory, but
 Noctalia keeps each already running background service on its old code. The
-manifest, translations, widget and panel are new at once; the
-service stays old until **Noctalia is restarted, or the plugin is disabled and
-enabled again**. Do that after every update, and after going back to an older
-release.
+manifest, translations, widget and panel are new at once.
 
-Until then, a running Hydra Update Examiner 0.4.3 service reports a missing
-helper, because 0.5.0 has none.
+- **Hydra Update Examiner** 0.5.1 and later start the new version by
+  themselves. Going back to 0.5.0 needs nothing either. If the panel says *HUE
+  needs a restart*, turn the plugin off and on under **Plugins**, or restart
+  Noctalia.
+- The **Wall-in-One** companion doesn't yet. After every update of it, and after
+  going back to an older release, **restart Noctalia, or disable and enable
+  `goober/wall-in-one`**.
 
 ## Local development
 
@@ -185,6 +187,11 @@ Luau file edits hot-reload. Manifest edits are picked up on the next Noctalia
 configuration reload. If the Git and path sources are both present, source
 ordering determines which copy supplies a duplicate plugin ID; remove or
 disable the Git source while developing if you want to avoid that ambiguity.
+
+After a pull with a new version of Hydra Update Examiner, turn the plugin off
+and on. Its files change in place in your checkout, so until then the panel
+says *HUE needs a restart*, and Noctalia reports an error about the old service
+file. A path source in the Nix store isn't affected.
 
 ### Wall-in-One boundary
 

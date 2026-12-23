@@ -73,15 +73,18 @@ Open the plugin's settings: the gear in the panel, or **Settings** →
 A typical update command is `sudo nixos-rebuild switch --upgrade`. Until you
 set one, **Update** opens the settings.
 
+Type each command as you would in your terminal. With **Run commands in my
+shell** on (the default), HUE runs it in your shell (bash, zsh or fish, else
+bash), so your aliases and functions work. Off, `sh` runs it exactly as
+written. If a command worked in 0.5.0 and doesn't now, turn the switch off.
+
 A click opens a terminal. It shows the command and runs it only after you press
-Enter. When the command ends, the result stays until you press Enter again. A
-second click while that terminal is open starts nothing.
+Enter. When the command ends, the result stays until you press Enter again.
+Closing the window ends the command. A second click while that terminal is open
+starts nothing.
 
 HUE uses Noctalia's terminal. If none is found, set `TERMINAL` to the name of
 yours.
-
-A shell alias works if you ask the shell to load it, for example
-`bash -ic 'my-alias'`.
 
 ## Settings
 
@@ -94,6 +97,7 @@ The plugin settings apply to every HUE widget:
 | Refresh minutes | 60 | How often HUE asks Hydra, from 1 to 1440. |
 | Nearly done at | 90 | From this percentage of finished builds on, HUE asks about the blockers more often. |
 | Update, Clean, Optimize command | see above | What the three buttons run. |
+| Run commands in my shell | on | Runs the three commands in your shell, so aliases work. Off: `sh` runs them as written. |
 
 Each widget in the bar has its own settings. Middle-click it to open them:
 
@@ -155,11 +159,15 @@ noctalia msg panel-toggle goober/hydra-update-examiner:actions
 - Clean keeps the 5 newest versions and the running one. Boot menu entries of
   removed versions go with the next rebuild.
 - On Noctalia 5.0.0-beta.8 the number in the bar has the normal text color.
+- If your `~/.bashrc` ends the shell, or always replaces it with another one
+  (`exec`), the command never runs, and HUE can still say *Done.* Turn off **Run commands in
+  my shell**.
+- If your `~/.bashrc` starts fish (the NixOS wiki's way), HUE still runs bash,
+  so fish's aliases aren't found. Write `fish -ic 'my-alias'`. fish
+  abbreviations don't work at all.
 
 ## Moving from 0.4.3
 
-- After the update, restart Noctalia (or disable and enable the plugin). Until
-  then, every check says that the helper is missing.
 - The readiness score, "Launched", "ERR" and the Documentation button are gone,
   and so is `noctalia msg plugin goober/hydra-update-examiner:actions all
   documentation`.
@@ -186,8 +194,9 @@ Tests, which never contact Hydra: `python3 tests/test_hydra.py`.
 ## Development note
 
 The v5 port was prepared with OpenAI Codex. Nearly all changes since then,
-version 0.5.0 included, were made with Claude. It is available as a standalone
-custom Git source and has not been submitted to an upstream Noctalia catalog.
+versions 0.5.0 and 0.5.1 included, were made with Claude. It is available as a
+standalone custom Git source and has not been submitted to an upstream Noctalia
+catalog.
 
 ## License
 

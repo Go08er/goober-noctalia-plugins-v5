@@ -2,6 +2,30 @@
 
 All notable staging changes will be recorded here.
 
+## 2026-12-22 — HUE 0.5.1
+
+### Hydra Update Examiner 0.5.1
+
+- When Noctalia updates HUE while it runs, the new version now starts at once.
+  With 0.5.0, Noctalia kept the old one, and the panel and bar said *Checking*
+  for good. Your settings, the last answer and the place in the bar stay. If
+  you are stuck on 0.5.0, update to 0.5.1. Nothing else is needed.
+- **Update**, **Clean** and **Optimize** now run in your own shell, so your
+  aliases and functions work as in your terminal. One switch, **Run commands
+  in my shell**, on by default, turns this off for all three: then `sh` runs
+  each command exactly as written, as in 0.5.0.
+- A command written for `sh` can fail in your shell, for example `for … do`
+  in fish. If a command worked in 0.5.0 and doesn't now, turn the switch off.
+- What your `~/.bashrc` (or `~/.zshrc`, `config.fish`) prints now comes before
+  each command. `bash -ic 'my-alias'` keeps working but is no longer needed;
+  with it, that text comes twice.
+- When HUE needs a restart, the panel and the tooltip say so: *HUE needs a
+  restart. Turn it off and on under Plugins, or restart Noctalia.*
+- A command that isn't found is said in words, with the setting to check:
+  *A command wasn't found. Check "Update command" in HUE's settings.*
+- Closing the terminal window ends the whole command, also when it has several
+  steps. After that a click opens a new window.
+
 ## 2026-12-22 — HUE 0.5.0
 
 ### Hydra Update Examiner 0.5.0
