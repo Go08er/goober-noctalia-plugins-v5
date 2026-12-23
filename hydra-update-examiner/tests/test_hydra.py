@@ -53,6 +53,7 @@ class Terminal:
         self.pid, self.screen = pty.fork()
         if self.pid == 0:
             os.chdir(env["HOME"])
+            signal.signal(signal.SIGINT, signal.SIG_DFL)                 # as a terminal does; a job started with `&` ignores it
             os.execve(call[0], call, env)
 
     def until(self, text: str) -> str:
