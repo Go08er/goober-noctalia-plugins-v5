@@ -23,8 +23,8 @@ All notable staging changes will be recorded here.
   restart. Turn it off and on under Plugins, or restart Noctalia.*
 - A command that isn't found is said in words, with the setting to check:
   *A command wasn't found. Check "Update command" in HUE's settings.*
-- Closing the terminal window ends the whole command, also when it has several
-  steps. After that a click opens a new window.
+- Closing the terminal window ends the command that runs, and a click then
+  opens a new window. To stop every step for sure, press Ctrl+C first.
 
 ## 2026-12-22 — HUE 0.5.0
 

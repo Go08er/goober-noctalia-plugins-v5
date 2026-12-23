@@ -80,8 +80,8 @@ written. If a command worked in 0.5.0 and doesn't now, turn the switch off.
 
 A click opens a terminal. It shows the command and runs it only after you press
 Enter. When the command ends, the result stays until you press Enter again.
-Closing the window ends the command. A second click while that terminal is open
-starts nothing.
+To stop a command, press Ctrl+C, then close the window. A second click while
+that terminal is open starts nothing.
 
 HUE uses Noctalia's terminal. If none is found, set `TERMINAL` to the name of
 yours.
@@ -165,6 +165,9 @@ noctalia msg panel-toggle goober/hydra-update-examiner:actions
 - If your `~/.bashrc` starts fish (the NixOS wiki's way), HUE still runs bash,
   so fish's aliases aren't found. Write `fish -ic 'my-alias'`. fish
   abbreviations don't work at all.
+- With bash, a step after `;` can still start unseen when you close the
+  window, mostly while a command waits for sudo's password. Press Ctrl+C
+  first, or join the steps with `&&`.
 
 ## Moving from 0.4.3
 
