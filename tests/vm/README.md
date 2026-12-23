@@ -48,7 +48,7 @@ The Hydra suite covers the pinned host's native lint and config
 validation; two independent widget presentations; native action defaults;
 service, widget, and panel IPC; hover rendering; all three hot-reload paths;
 an update to a made-up next version while Noctalia runs, whose service must
-take over;
+take over, and one whose service kept its name, which the panel must notice;
 correctly scoped polling and appearance settings; requests over HTTPS to a
 stand-in Hydra (`fake-hydra.nix`), and disabling the plugin during one;
 screenshots; keyboard opening of Noctalia's native searchable glyph menu;

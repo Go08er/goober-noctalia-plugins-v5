@@ -543,7 +543,6 @@ pkgs.testers.runNixOSTest (
 
       # A new version whose service kept its file name: Noctalia keeps the old
       # one, and after four seconds the panel says so.
-      assert noctalia_msg("panel-close").strip() == "ok"
       machine.succeed(
           "runuser -u ${testUser} -- sh -ec 'cd ${guestPluginRoot}; "
           "sed -i s/99.0.0/99.0.1/ catalog.toml hydra-update-examiner/plugin.toml; "

@@ -475,7 +475,7 @@ Checked at 13:20.""")
                         Path(shell).symlink_to(shutil.which("false"))
                     elif name == "no bash":
                         path = f"{folder}/bin"
-                        for program in ("sh", "sleep"):
+                        for program in ("sh", "sleep", "stty"):
                             (Path(path) / program).symlink_to(shutil.which(program))
                     terminal = self.terminal(command, folder, shell, name != "switched off", path)
                     self.assertEqual(terminal.marked(), 1)               # it waits for Enter
