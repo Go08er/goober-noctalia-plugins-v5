@@ -14,7 +14,7 @@ catalogs; add it as a custom Git source using one of the methods below.
 
 | Plugin | Version | Status |
 | --- | --- | --- |
-| `goober/hydra-update-examiner` | `0.5.0` | API 22 minimum (older hosts get `0.4.3`); shows if a NixOS update is ready and runs your update commands |
+| `goober/hydra-update-examiner` | `0.5.1` | API 22 minimum (older hosts get `0.4.3`); shows if a NixOS update is ready and runs your update commands |
 | `goober/wall-in-one` | `0.3.1` | **Pre-alpha, in testing.** API 32 minimum (hosts at API 17–31 get `0.1.3`); launcher and thin client for the [Wall-in-One](https://github.com/Go08er/wall-in-one) app, which is also pre-alpha |
 
 ## Repository layout
@@ -26,7 +26,7 @@ hydra-update-examiner/
   README.md
   thumbnail.webp
   panel.luau
-  service.luau
+  service-<version>.luau
   widget.luau
   lib/
   translations/en.json

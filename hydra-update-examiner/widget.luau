@@ -7,7 +7,8 @@ local words = require("./lib/words.luau")
 local STATUS_KEY = "hue_status"
 local FRAME_MS, HOUR_MS = 16, 60 * 60 * 1000
 
-local status = noctalia.state.get(STATUS_KEY) or words.NOTHING_YET
+local status = words.mine(noctalia.state.get(STATUS_KEY)) or words.NOTHING_YET
+local startedAt = os.clock()
 local hovered = false
 local glide = bar.glide()
 
@@ -57,7 +58,7 @@ local function render()
 end
 
 noctalia.state.watch(STATUS_KEY, function(new)
-    status = new
+    status = words.mine(new) or status
     render()
 end)
 
@@ -67,6 +68,9 @@ end
 
 function onHover(entered)
     hovered = entered == true
+    if status == words.NOTHING_YET and os.clock() - startedAt >= words.SILENT_SECONDS then
+        status = words.SILENT
+    end
     render()
 end
 

@@ -1,6 +1,6 @@
 id = "goober/hydra-update-examiner"
 name = "Hydra Update Examiner"
-version = "0.5.0"
+version = "0.5.1"
 plugin_api = 22
 author = "goober"
 license = "MIT"
@@ -77,9 +77,11 @@ label_key = "settings.optimize_command.label"
 description_key = "settings.optimize_command.description"
 default = "nix-store --optimise"
 
+# The version is part of the file's name: after an update Noctalia starts the new
+# service only if its path is another one. Else the old service keeps running.
 [[service]]
 id = "status"
-entry = "service.luau"
+entry = "service-0.5.1.luau"
 
 [[widget]]
 id = "hydra"

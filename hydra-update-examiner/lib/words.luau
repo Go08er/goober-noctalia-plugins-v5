@@ -3,8 +3,20 @@
 
 local M = {}
 
--- What there is before the service has said anything.
+-- Read when this code is loaded, so it is the version of what runs. The service
+-- signs what it says with it: after an update an old one can still be running.
+M.VERSION = (noctalia.readFile("plugin.toml") or ""):match('\nversion = "(%d+%.%d+%.%d+)"\n')
+
+-- What there is before the service has said anything, and if it never does.
 M.NOTHING_YET = { situation = "checking", blocking = { failed = 0, names = {} }, others = { failed = 0, names = {} } }
+M.SILENT = table.clone(M.NOTHING_YET)
+M.SILENT.situation, M.SILENT.hue = "silent", M.VERSION
+M.SILENT_SECONDS = 4 -- the service answers at once, also while it checks
+
+-- What the service says, unless it is another version's.
+function M.mine(status)
+    return if status ~= nil and status.hue == M.VERSION then status else nil
+end
 
 function M.number(count) -- 160,531
     local text = tostring(count):reverse():gsub("(%d%d%d)", "%1,"):reverse()
@@ -70,6 +82,8 @@ function M.headline(s)
         return noctalia.tr("headline.ready"), noctalia.tr("detail.ready")
     elseif situation == "checking" then
         return noctalia.tr("headline.checking"), noctalia.tr("detail.checking")
+    elseif situation == "silent" then
+        return noctalia.tr("headline.silent"), noctalia.tr("detail.silent")
     elseif situation == "no_channel" then
         return noctalia.tr("headline.no_channel"), noctalia.tr("detail.no_channel")
     end

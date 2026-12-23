@@ -12,6 +12,7 @@ local QUIET, FAINT = "on_surface/0.78", "on_surface/0.2"
 
 local status = words.NOTHING_YET
 local open = false
+local askedAt = nil -- until the service answers
 local glides = {}
 
 local function quiet(text, props)
@@ -147,20 +148,31 @@ function onFrameTick()
     render()
 end
 
+function update() -- once a second, only while the panel is open
+    if askedAt ~= nil and os.clock() - askedAt >= words.SILENT_SECONDS then
+        askedAt = nil
+        noctalia.state.set(STATUS_KEY, words.SILENT) -- the widget's tooltip says so too
+    end
+end
+
 function onOpen()
     open = true
     glides = { blocking = bar.glide(), others = bar.glide() }
-    status = noctalia.state.get(STATUS_KEY) or words.NOTHING_YET
+    status = words.mine(noctalia.state.get(STATUS_KEY)) or words.NOTHING_YET
+    askedAt = os.clock()
     render()
     send("status") -- the installed version can have changed
 end
 
 function onClose()
-    open = false
+    open, askedAt = false, nil
 end
 
 noctalia.state.watch(STATUS_KEY, function(new)
-    status = new
+    if words.mine(new) == nil then
+        return
+    end
+    status, askedAt = new, nil
     if open then
         render()
     end

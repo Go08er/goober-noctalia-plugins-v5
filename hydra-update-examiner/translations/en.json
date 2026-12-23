@@ -12,6 +12,7 @@
     "offline": "Can't reach Hydra",
     "passed": "Blockers passed",
     "ready": "Update ready",
+    "silent": "HUE needs a restart",
     "unknown": "Version unknown",
     "waiting": {
       "one": "1 blocker to go",
@@ -30,6 +31,7 @@
     "offline": "This is how it was {checked}.",
     "passed": "The update comes when the rest has finished.",
     "ready": "The channel has moved to a new version.",
+    "silent": "Turn it off and on under Plugins, or restart Noctalia.",
     "unreached": "HUE will try again by itself."
   },
   "names": {

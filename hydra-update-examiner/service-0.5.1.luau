@@ -17,9 +17,8 @@ local REFRESH_COOLDOWN_SECONDS = 30
 local FIRST_RETRY_SECONDS = 120
 local LAST_RETRY_SECONDS = 3600
 
-local VERSION = (noctalia.readFile("plugin.toml") or ""):match('\nversion = "(%d+%.%d+%.%d+)"\n')
 local USER_AGENT = "User-Agent: hydra-update-examiner"
-    .. (if VERSION ~= nil then "/" .. VERSION else "")
+    .. (if words.VERSION ~= nil then "/" .. words.VERSION else "")
     .. " (+https://github.com/Go08er/goober-noctalia-plugins-v5)"
 
 local entry = nil -- what lib/hydra.luau knows about the channel
@@ -63,6 +62,7 @@ local function publish()
         status = table.clone(words.NOTHING_YET)
         status.situation = if badChannel then "no_channel" else "checking"
     end
+    status.hue = words.VERSION
     status.offline = problem ~= nil and not badChannel
     status.version = version
     status.problem = problem
