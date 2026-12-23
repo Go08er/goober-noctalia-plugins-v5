@@ -19,6 +19,8 @@ let
   pluginId = "goober/hydra-update-examiner";
   serviceId = "${pluginId}:status";
   widgetId = "${pluginId}:hydra";
+  inherit (lib.importTOML (pluginRoot + "/hydra-update-examiner/plugin.toml")) version;
+  serviceFile = "service-${version}.luau";
 
   pluginSource = lib.fileset.toSource {
     root = pluginRoot;
@@ -341,7 +343,7 @@ pkgs.testers.runNixOSTest (
       wait_log("loaded plugin '${pluginId}' (3 entries)")
       wait_log('creating #0 "hydra-test"')
       wait_log("started service '${serviceId}'")
-      wait_log("service.luau")
+      wait_log("${serviceFile}")
       wait_log("widget.luau")
 
       machine.wait_until_succeeds(
@@ -367,11 +369,11 @@ pkgs.testers.runNixOSTest (
           "test ! -e ${materializedPluginRoot}/catalog.toml && "
           "test -f ${materializedPluginRoot}/widget.luau && "
           "test -f ${materializedPluginRoot}/panel.luau && "
-          "test -f ${materializedPluginRoot}/service.luau"
+          "test -f ${materializedPluginRoot}/${serviceFile}"
       )
 
       plugin_list = noctalia_msg("plugins list")
-      assert "${pluginId} [${sourceName}] 0.5.0 enabled" in plugin_list
+      assert "${pluginId} [${sourceName}] ${version} enabled" in plugin_list
       assert "incompatible" not in plugin_list
 
       assert noctalia_msg(
@@ -385,7 +387,7 @@ pkgs.testers.runNixOSTest (
       )
       machine.succeed(
           "grep -F 'hydra.nixos.org/jobset/nixos/unstable/evals "
-          "hydra-update-examiner/0.5.0 (+https://github.com/Go08er/goober-noctalia-plugins-v5)' "
+          "hydra-update-examiner/${version} (+https://github.com/Go08er/goober-noctalia-plugins-v5)' "
           "/tmp/hydra-requests"
       )
       # A published evaluation has no gate left to ask about.
@@ -462,7 +464,7 @@ pkgs.testers.runNixOSTest (
 
       machine.succeed(
           "printf '\\n-- VM service hot-reload probe\\n' >> "
-          "${materializedPluginRoot}/service.luau"
+          "${materializedPluginRoot}/${serviceFile}"
       )
       wait_log("hot reload: reloaded service '${serviceId}'")
       machine.succeed(
@@ -519,6 +521,25 @@ pkgs.testers.runNixOSTest (
           f"{empty_result} -format %k info:"
       ))
       assert empty_colors <= 2, f"glyph search did not clear its result: {empty_colors} colors"
+
+      # The next version comes while Noctalia runs: its service takes over at
+      # once, alone, and names itself to Hydra.
+      machine.succeed(
+          "runuser -u ${testUser} -- sh -ec 'cd ${guestPluginRoot}; "
+          "sed -i s/${version}/99.0.0/ catalog.toml hydra-update-examiner/plugin.toml; "
+          "mv hydra-update-examiner/${serviceFile} hydra-update-examiner/service-99.0.0.luau; "
+          "${lib.getExe pkgs.git} add -A; ${lib.getExe pkgs.git} commit -qm next'"
+      )
+      assert noctalia_msg("plugins update ${sourceName}").startswith("ok")
+      wait_log("restarted service '${serviceId}' after source change")
+      machine.sleep(2)
+      machine.succeed("rm /tmp/hydra-requests")
+      assert noctalia_msg(
+          "plugin ${serviceId} all force-refresh"
+      ).strip() == "ok: dispatched 1"
+      machine.wait_until_succeeds("grep -F /evals /tmp/hydra-requests")
+      machine.sleep(2)
+      assert machine.succeed("grep -F /evals /tmp/hydra-requests | cut -d' ' -f2") == "hydra-update-examiner/99.0.0\n"
 
       # Disabling the plugin while Hydra keeps it waiting ends quietly.
       asked = machine.succeed("wc -l < /tmp/hydra-requests").strip()

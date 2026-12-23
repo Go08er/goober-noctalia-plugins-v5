@@ -5,8 +5,11 @@ from __future__ import annotations
 
 import json
 import os
+import pty
 import re
+import select
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -19,6 +22,7 @@ HOST = (PLUGIN / "tests/host.luau").read_text(encoding="utf-8")
 EVALS = (PLUGIN / "tests/fixtures/evals.html").read_text(encoding="utf-8")
 SOURCES = {path.relative_to(PLUGIN).as_posix(): path.read_text(encoding="utf-8") for path in PLUGIN.glob("**/*.luau")}
 MANIFEST = tomllib.loads((PLUGIN / "plugin.toml").read_text(encoding="utf-8"))
+SERVICE = SOURCES[MANIFEST["service"][0]["entry"]]
 CLEAN = next(one["default"] for one in MANIFEST["setting"] if one["key"] == "clean_command")
 
 
@@ -35,6 +39,65 @@ def texts() -> dict[str, str]:
 
 def quoted(text: str) -> str:
     return "[==[\n" + text + "]==]"
+
+
+class Terminal:
+    """A terminal that runs `call`, and a person at its keys."""
+
+    def __init__(self, call: list[str], env: dict[str, str]) -> None:
+        self.shown = ""
+        self.pid, self.screen = pty.fork()
+        if self.pid == 0:
+            os.chdir(env["HOME"])
+            os.execve(call[0], call, env)
+
+    def until(self, text: str) -> str:
+        """Wait until it shows `text`; what it showed since the last time."""
+        end = time.monotonic() + 20
+        while text not in self.shown:
+            ready, _, _ = select.select([self.screen], [], [], max(0, end - time.monotonic()))
+            try:
+                new = os.read(self.screen, 65536) if ready else b""
+            except OSError:
+                new = b""
+            if not new:
+                raise AssertionError(f"never showed {text!r}, but {self.shown!r}")
+            self.shown += new.decode(errors="replace").replace("\r", "")
+        before, _, self.shown = self.shown.partition(text)
+        return before + text
+
+    def press(self, key: str) -> None:
+        os.write(self.screen, key.encode())
+
+    def ended(self) -> bool:
+        end = time.monotonic() + 10
+        while time.monotonic() < end:
+            if os.waitpid(self.pid, os.WNOHANG)[0] != 0:
+                self.pid = 0
+                return True
+            time.sleep(0.02)
+        return False
+
+    def marked(self) -> int:
+        """How many of its processes have the word a second click looks for."""
+        found = 0
+        for line in Path("/proc").glob("[0-9]*/cmdline"):
+            try:
+                if os.getsid(int(line.parent.name)) == self.pid:
+                    found += b" hue-update " in b" " + line.read_bytes().replace(b"\0", b" ") + b" "
+            except OSError:
+                pass
+        return found
+
+    def close(self) -> None:
+        """Close the window."""
+        if self.screen is not None:
+            os.close(self.screen)
+            self.screen = None
+        if self.pid != 0 and not self.ended():
+            os.kill(self.pid, signal.SIGKILL)
+            os.waitpid(self.pid, 0)
+            raise AssertionError("still runs after its window was closed")
 
 
 class Hue(unittest.TestCase):
@@ -60,16 +123,55 @@ class Hue(unittest.TestCase):
 
     def service(self, checks: str, before: str = "") -> str:
         """Run `checks` after the service has loaded; `before` sets the scene."""
-        return self.run_luau(before, f"local function load()\n{SOURCES['service.luau']}\nend\nload()", checks)
+        return self.run_luau(before, f"local function load()\n{SERVICE}\nend\nload()", checks)
 
-    def hue(self, checks: str, before: str = "") -> str:
-        """The same with a widget and an open panel."""
+    def hue(self, checks: str, before: str = "", service: bool = True) -> str:
+        """The same with a widget and an open panel, or those two alone."""
         shown = (
             f"local widget = entry(function()\n{SOURCES['widget.luau']}\nend)\n"
             f"local actions = entry(function()\n{SOURCES['panel.luau']}\nend)\n"
             "local function openPanel() panelOpen = true actions.onOpen() end\nopenPanel()\n"
         )
-        return self.service(shown + checks, before)
+        return self.service(shown + checks, before) if service else self.run_luau(before, shown + checks)
+
+    def test_the_service_is_named_after_the_version(self) -> None:
+        # Noctalia starts the service of an update only if its path is a new one.
+        self.assertEqual(MANIFEST["service"][0]["entry"], f"service-{MANIFEST['version']}.luau")
+        self.assertEqual(MANIFEST["service"][0]["id"], "status")         # key bindings and lib/jobs.luau call it
+        self.assertEqual([path.name for path in PLUGIN.glob("service*")], [f"service-{MANIFEST['version']}.luau"])
+
+    def test_a_service_that_says_nothing(self) -> None:
+        silent = '"HUE needs a restart | Turn it off and on under Plugins, or restart Noctalia. | "'
+        for before in ("", "state.hue_status = { situation = 'current', time = '09:00' }", "state.hue_status = { hue = '9.8.6' }"):
+            self.hue(f"""
+                local function says(tree, text) return (reads(tree) .. " | "):sub(1, #text) == text end
+                equal(state.hydra_command, "status")
+                assert(says(panelTree, "Checking | ")) assert(barTooltip:find("^Checking\\n"))
+                widget.onHover(true) assert(barTooltip:find("^Checking\\n"))      -- it could still come
+                wait(3) actions.update() assert(says(panelTree, "Checking | "))
+                noctalia.state.set("hue_status", {{ hue = "9.8.6", situation = "current" }})
+                wait(1) actions.update() assert(says(panelTree, {silent}))
+                assert(barTooltip:find("^HUE needs a restart\\nTurn it off and on under Plugins, or restart Noctalia.\\n"))
+                equal(find(panelTree, "Update").props.enabled, nil)              -- the three jobs don't need the service
+                noctalia.state.set("hue_status", {{ hue = "9.8.7", situation = "checking", blocking = {{ failed = 0, names = {{}} }}, others = {{ failed = 0, names = {{}} }} }})
+                assert(says(panelTree, "Checking | ")) assert(barTooltip:find("^Checking\\n"))
+                wait(600) actions.update() assert(says(panelTree, "Checking | "))   -- it spoke, so the check just takes long
+            """, before, service=False)
+        # The tooltip finds out without the panel, and a closed panel does nothing.
+        self.hue("""
+            actions.onClose() wait(4)
+            local drawn = panelTree
+            actions.update() equal(panelTree, drawn) equal(state.hue_status, nil)
+            widget.onHover(true) assert(barTooltip:find("^HUE needs a restart\\n"))
+        """, service=False)
+
+    def test_a_service_that_stops_answering(self) -> None:
+        self.hue("""
+            wait(9000) actions.update() assert(reads(panelTree):find("^3 blockers to go"))
+            table.clear(watchers.hydra_command)
+            openPanel() wait(4) assert(reads(panelTree):find("^3 blockers to go"))
+            actions.update() assert(reads(panelTree):find("^HUE needs a restart")) assert(barTooltip:find("^HUE needs a restart"))
+        """)
 
     def test_the_first_check(self) -> None:
         self.service("""
@@ -283,73 +385,85 @@ Checked at 13:20.""")
             wait(10) actions.onClean() equal(errors[1], "No terminal found. Set TERMINAL to the name of yours.")
         """)
 
-    def terminal(self, command: str) -> list[str]:
-        """The shell call a terminal gets for an update with this command."""
+    def terminal(self, command: str, shell: str, folder: str) -> Terminal:
+        """The terminal that Update opens for this command and this user's shell."""
         script = self.hue("actions.onUpdate() print(terminals[1])", f"config.update_command = {json.dumps(command)}")
-        shell = shutil.which("sh")
-        return [shell, "-c", script.rstrip("\n")]
+        # A home of its own, and its own `noctalia`, so that no running one hears of this.
+        stub = Path(folder) / "noctalia"
+        stub.write_text(f"#!{shutil.which('sh')}\necho \"$@\" >> {folder}/told\n", encoding="utf-8")
+        stub.chmod(0o755)
+        env = {"PATH": f"{folder}:{os.environ['PATH']}", "HOME": folder, "SHELL": shell, "TERM": "xterm-256color"}
+        terminal = Terminal([shutil.which("sh"), "-c", script.rstrip("\n")], env)
+        self.addCleanup(terminal.close)
+        terminal.until(f"\n  {command}\n\nPress Enter to run this, or close the window.")
+        return terminal
 
     def test_the_terminal(self) -> None:
+        close, ask = "Press Enter to close.", """sh -c 'read -r word < /dev/tty; echo "got $word"'"""
+        missing = f"""\nA command wasn't found. Check "Update command" in HUE's settings. {close}"""
+        homes = {
+            "bash": (".bashrc", "echo overview\nalias upg='echo aliased'\nupf() { echo \"<$1>\"; return 3; }\n"),
+            "zsh": (".zshrc", "echo overview\nalias upg='echo aliased'\nupf() { echo \"<$1>\"; return 3; }\n"),
+            "fish": (".config/fish/config.fish", "echo overview\nalias upg 'echo aliased'\nfunction upf; echo \"<$argv[1]>\"; return 3; end\n"),
+            "nu": None,                                                  # no aliases there: `sh` runs the command
+        }
+        for name, home in homes.items():
+            shell = f"/nowhere/{name}" if home is None else shutil.which(name)
+            if shell is None:
+                continue
+            cases = [
+                ("printf '%s\\n' \"it's 42\" && echo '%d' > ran", ["it's 42"], f"\nDone. {close}"),
+                ("true && false", [], f"\nStopped with exit code 1. {close}"),
+                ("sh -c 'exit 7'", [], f"\nStopped with exit code 7. {close}"),
+                ("no-such-command-of-hue", [], missing),
+                (ask, [], None),                                         # as sudo asks for a password
+                ("echo begun && sleep 60", ["begun"], None),             # Ctrl-C
+            ]
+            if home is not None:
+                cases += [
+                    ("upg", ["overview", "aliased\n"], f"\nDone. {close}"),
+                    ("upg && upf 'a  b' && echo not this", ["overview", "aliased\n", "<a  b>\n"], f"\nStopped with exit code 3. {close}"),
+                ]
+            if home is not None and shutil.which("bash"):
+                # A command that starts such a shell of its own, as HUE 0.5.0 needed.
+                cases += [
+                    ("bash -ic 'upg'", ["aliased\n"], f"\nDone. {close}"),
+                    ("bash -ic 'upf x'", ["<x>\n"], f"\nStopped with exit code 3. {close}"),
+                ]
+            for command, shows, last in cases:
+                with self.subTest(shell=name, command=command), tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+                    for file, lines in (one for one in (home, homes["bash"]) if one is not None):
+                        (Path(folder) / file).parent.mkdir(parents=True, exist_ok=True)
+                        (Path(folder) / file).write_text(lines, encoding="utf-8")
+                    terminal = self.terminal(command, shell, folder)
+                    self.assertEqual(terminal.marked(), 1)               # it waits for Enter
+                    terminal.press("\r")
+                    for text in shows:
+                        terminal.until(text)
+                    if command == ask:
+                        time.sleep(0.5)
+                        terminal.press("secret\r")
+                        terminal.until("got secret\n")
+                        last = f"\nDone. {close}"
+                    elif last is None:
+                        self.assertEqual(terminal.marked(), 1)           # it runs
+                        terminal.press("\x03")
+                        last = close
+                    terminal.until(last)
+                    self.assertEqual(terminal.marked(), 0)               # it has run
+                    self.assertEqual(os.waitpid(terminal.pid, os.WNOHANG)[0], 0)  # the window is still open
+                    told = (Path(folder) / "told").read_text()
+                    self.assertEqual(told, "msg plugin goober/hydra-update-examiner:status all status\n")
+                    terminal.press("\r")
+                    self.assertTrue(terminal.ended())
+                    terminal.close()
+                    if "> ran" in command:
+                        self.assertEqual((Path(folder) / "ran").read_text(), "%d\n")
+
+    def test_closing_the_window_runs_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
-            # Its own `noctalia`, so that no running one hears of this.
-            stub = Path(folder) / "noctalia"
-            stub.write_text(f"#!{shutil.which('sh')}\necho \"$@\" >> {folder}/told\n", encoding="utf-8")
-            stub.chmod(0o755)
-            env = {"PATH": f"{folder}:{os.environ['PATH']}", "HOME": folder}
-
-            def run(command: str, keys: str) -> str:
-                call = self.terminal(command)
-                return subprocess.run(call, input=keys, text=True, capture_output=True, env=env, cwd=folder, timeout=20).stdout
-
-            tricky = """printf '%s\\n' "it's $((40 + 2))" && echo '%d' > ran"""
-            self.assertEqual(
-                run(tricky, "\n\n"),
-                f"\n  {tricky}\n\nPress Enter to run this, or close the window.it's 42\n\nDone. Press Enter to close.",
-            )
-            self.assertEqual((Path(folder) / "ran").read_text(), "%d\n")
-            self.assertEqual((Path(folder) / "told").read_text(), "msg plugin goober/hydra-update-examiner:status all status\n")
-            self.assertIn("\nStopped with exit code 7. Press Enter to close.", run("exit 7", "\n\n"))
-            self.assertIn("\nStopped with exit code 1. ", run("true && false", "\n\n"))
-            self.assertNotIn("Done", run("touch closed", ""))
+            self.terminal("touch closed", shutil.which("bash") or "/bin/sh", folder).close()
             self.assertFalse((Path(folder) / "closed").exists())
-            self.assertIn("hello from an alias", run("""bash -ic 'alias upg="echo hello from an alias"\nupg'""", "\n\n"))
-
-    def test_what_a_second_click_looks_for(self) -> None:
-        def marked(pid: int) -> int:
-            """How many processes of this terminal have the word a click looks for."""
-            found = 0
-            for line in Path("/proc").glob("[0-9]*/cmdline"):
-                try:
-                    if os.getpgid(int(line.parent.name)) == pid:
-                        found += b" hue-update " in b" " + line.read_bytes().replace(b"\0", b" ") + b" "
-                except (OSError, ProcessLookupError):
-                    pass
-            return found
-
-        def soon(pid: int, want: int) -> None:
-            until = time.monotonic() + 10
-            while marked(pid) != want and time.monotonic() < until:
-                time.sleep(0.02)
-            self.assertEqual(marked(pid), want)
-
-        with tempfile.TemporaryDirectory() as folder:
-            os.mkfifo(f"{folder}/go")
-            shell = subprocess.Popen(
-                self.terminal(f"cat {folder}/go"), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                env={"PATH": os.environ["PATH"].replace("noctalia", "none"), "HOME": folder}, start_new_session=True,
-            )
-            try:
-                soon(shell.pid, 1)                                       # waits for Enter
-                shell.stdin.write(b"\n")
-                shell.stdin.flush()
-                time.sleep(0.2)
-                soon(shell.pid, 1)                                       # runs
-                Path(f"{folder}/go").write_text("")
-                soon(shell.pid, 0)                                       # has run; the window is still open
-                self.assertIsNone(shell.poll())
-            finally:
-                shell.stdin.close()
-                shell.wait(10)
 
     def test_the_glide(self) -> None:
         self.hue("""

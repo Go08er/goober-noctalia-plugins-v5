@@ -19,7 +19,7 @@ inside the guest. Once every file is committed, `.#...` is equivalent.
 
 | Package | Coverage |
 | --- | --- |
-| `vm-test` | Hydra rendering, the panel and its buttons, a real terminal for Update, hot reload, settings, and native searchable glyph picker |
+| `vm-test` | Hydra rendering, the panel and its buttons, a real terminal for Update, hot reload, an update while Noctalia runs, settings, and native searchable glyph picker |
 | `vm-test-theme` | Live built-in scheme and dark/light transitions in both widgets and their already-open panels |
 | `vm-preview-companion` | Screenshots of the real Wall-in-One panel in 12 fixture states, dark and light, against a fake app and a fake `systemctl` |
 
@@ -47,6 +47,8 @@ fixtures.
 The Hydra suite covers the pinned host's native lint and config
 validation; two independent widget presentations; native action defaults;
 service, widget, and panel IPC; hover rendering; all three hot-reload paths;
+an update to a made-up next version while Noctalia runs, whose service must
+take over;
 correctly scoped polling and appearance settings; requests over HTTPS to a
 stand-in Hydra (`fake-hydra.nix`), and disabling the plugin during one;
 screenshots; keyboard opening of Noctalia's native searchable glyph menu;
