@@ -135,7 +135,9 @@ function M.tooltip(s)
         table.insert(lines, "")
         table.insert(lines, noctalia.tr("tooltip.channel", { channel = s.channel }))
     end
-    table.insert(lines, M.installedLine(s))
+    if s.situation ~= "silent" then
+        table.insert(lines, M.installedLine(s))
+    end
     table.insert(lines, M.checkedLine(s))
     table.insert(lines, s.problem)
     return table.concat(lines, "\n")

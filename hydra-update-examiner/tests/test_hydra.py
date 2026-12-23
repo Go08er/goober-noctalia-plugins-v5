@@ -161,7 +161,7 @@ class Hue(unittest.TestCase):
                 seconds(3) assert(says(panelTree, "Checking | "))
                 noctalia.state.set("hue_status", {{ hue = "9.8.6", situation = "current" }})
                 seconds(1) assert(says(panelTree, {silent})) equal(panelSeconds, false)
-                assert(barTooltip:find("^HUE needs a restart\\nTurn it off and on under Plugins, or restart Noctalia.\\n"))
+                equal(barTooltip, "HUE needs a restart\\nTurn it off and on under Plugins, or restart Noctalia.")
                 equal(find(panelTree, "Update").props.enabled, nil)              -- the three jobs don't need the service
                 noctalia.state.set("hue_status", {{ hue = "9.8.7", situation = "checking", blocking = {{ failed = 0, names = {{}} }}, others = {{ failed = 0, names = {{}} }} }})
                 assert(says(panelTree, "Checking | ")) assert(barTooltip:find("^Checking\\n"))
