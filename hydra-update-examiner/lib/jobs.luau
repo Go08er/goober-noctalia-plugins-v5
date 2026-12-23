@@ -6,9 +6,16 @@ local PROFILES = "/nix/var/nix/profiles"
 -- A new terminal needs a moment before it can be found among the processes.
 local OPENING_SECONDS = 3
 
--- The command runs in the user's own shell, started as their terminal starts it,
--- so it knows their aliases. Such a shell takes the terminal for itself; `set -m`
--- makes this one take it back for the last Enter.
+-- Runs the command as the user's own terminal would, so aliases work. nushell and
+-- elvish have no `-ic`. Without this part, or any such shell, `sh` runs it.
+local OWN_SHELL = [[own=$SHELL; case ${own##*/} in nu | elvish) own=bash ;; esac
+for shell in "$own" bash; do
+command -v "$shell" >/dev/null && { "$shell" -ic "$1"; exit; }
+done
+]]
+
+-- An interactive shell takes the terminal for itself; `set -m` makes this one
+-- take it back for the last Enter.
 -- Only while the command waits or runs does a process carry "hue-update" as a
 -- word of its own, so that is what a second click looks for. The text here
 -- must never have that word: `$hue-update` is joined by the shell. The last
@@ -16,7 +23,7 @@ local OPENING_SECONDS = 3
 local SCRIPT = [[hue=hue
 set -m
 sh -c 'printf "\n  %%s\n\n%%s" "$1" "$2"; read -r _ || exit
-case ${SHELL##*/} in bash | zsh | fish) "$SHELL" -ic "$1" ;; *) eval "$1" ;; esac
+%seval "$1"
 exit $?' "$hue-%s" %s %s
 code=$?
 noctalia msg plugin goober/hydra-update-examiner:status all status >/dev/null 2>&1
@@ -43,6 +50,7 @@ end
 function M.script(job, command)
     return string.format(
         SCRIPT,
+        if noctalia.getConfig("use_my_shell") then OWN_SHELL else "",
         job.name,
         quote(command),
         quote(noctalia.tr("terminal.ask")),

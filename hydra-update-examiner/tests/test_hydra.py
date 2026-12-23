@@ -385,71 +385,92 @@ Checked at 13:20.""")
             wait(10) actions.onClean() equal(errors[1], "No terminal found. Set TERMINAL to the name of yours.")
         """)
 
-    def terminal(self, command: str, shell: str, folder: str) -> Terminal:
-        """The terminal that Update opens for this command and this user's shell."""
-        script = self.hue("actions.onUpdate() print(terminals[1])", f"config.update_command = {json.dumps(command)}")
-        # A home of its own, and its own `noctalia`, so that no running one hears of this.
+    def terminal(self, command: str, folder: str, shell: str = "", own: bool = True, path: str | None = None) -> Terminal:
+        """The terminal that Update opens for this command, with a made-up home."""
+        script = self.hue(
+            "actions.onUpdate() print(terminals[1])",
+            f"config.update_command, config.use_my_shell = {json.dumps(command)}, {str(own).lower()}",
+        )
+        # Its own `noctalia`, so that no running one hears of this.
         stub = Path(folder) / "noctalia"
         stub.write_text(f"#!{shutil.which('sh')}\necho \"$@\" >> {folder}/told\n", encoding="utf-8")
         stub.chmod(0o755)
-        env = {"PATH": f"{folder}:{os.environ['PATH']}", "HOME": folder, "SHELL": shell, "TERM": "xterm-256color"}
+        env = {"PATH": f"{folder}:{path or os.environ['PATH']}", "HOME": folder, "SHELL": shell, "TERM": "xterm-256color"}
         terminal = Terminal([shutil.which("sh"), "-c", script.rstrip("\n")], env)
         self.addCleanup(terminal.close)
         terminal.until(f"\n  {command}\n\nPress Enter to run this, or close the window.")
         return terminal
 
     def test_the_terminal(self) -> None:
-        close, ask = "Press Enter to close.", """sh -c 'read -r word < /dev/tty; echo "got $word"'"""
+        close = "Press Enter to close."
+        done, stopped = f"\nDone. {close}", "\nStopped with exit code "
         missing = f"""\nA command wasn't found. Check "Update command" in HUE's settings. {close}"""
-        homes = {
-            "bash": (".bashrc", "echo overview\nalias upg='echo aliased'\nupf() { echo \"<$1>\"; return 3; }\n"),
-            "zsh": (".zshrc", "echo overview\nalias upg='echo aliased'\nupf() { echo \"<$1>\"; return 3; }\n"),
-            "fish": (".config/fish/config.fish", "echo overview\nalias upg 'echo aliased'\nfunction upf; echo \"<$argv[1]>\"; return 3; end\n"),
-            "nu": None,                                                  # no aliases there: `sh` runs the command
+        posix = "echo overview\nalias upg='echo aliased'\nupf() { echo \"<$1>\"; return 3; }\n"
+        rc = {
+            ".bashrc": posix,
+            ".zshrc": posix,
+            ".config/fish/config.fish": "echo overview\nalias upg 'echo aliased'\nfunction upf; echo \"<$argv[1]>\"; return 3; end\n",
         }
-        for name, home in homes.items():
-            shell = f"/nowhere/{name}" if home is None else shutil.which(name)
+        # A command, then what the person sees and types.
+        always = {
+            """printf '%s\\n' "it's 42" && echo '%d' > ran""": ["it's 42", done],
+            "true && false": [f"{stopped}1. {close}"],
+            "sh -c 'exit 7'": [f"{stopped}7. {close}"],
+            "no-such-command-of-hue": [missing],
+            # As sudo asks for a password.
+            """sh -c 'printf "Password: "; read -r word < /dev/tty; echo "got $word"'""": ["Password: ", ("secret\r", "got secret\n"), done],
+            "echo begun && sleep 60": ["begun", ("\x03", f"{stopped}130. {close}")],
+        }
+        aliases = {
+            "upg": ["overview", "aliased\n", done],
+            "upg && upf 'a  b' && echo not this": ["overview", "aliased\n", "<a  b>\n", f"{stopped}3. {close}"],
+        }
+        # A command with such a shell of its own, as HUE 0.5.0 needed.
+        nested = {
+            "bash -ic 'upg'": ["aliased\n", done],
+            "bash -ic 'upf x'": ["<x>\n", f"{stopped}3. {close}"],
+            "bash -ic 'echo begun; sleep 60'": ["begun", ("\x03", f"{stopped}130. {close}")],
+        }
+        cases = {
+            "bash": always | aliases | nested,
+            "zsh": always | aliases | nested,
+            "fish": always | aliases | nested,
+            "nu": always | aliases,                                      # has no `-ic`: bash runs it
+            "gone": always | aliases,                                    # isn't there: the same
+            "no bash": always | {"upg": [missing]},
+            "switched off": always | nested | {"upg": [missing]},
+        }
+        for name, commands in cases.items():
+            shell = shutil.which(name if name in ("zsh", "fish") else "bash")
             if shell is None:
                 continue
-            cases = [
-                ("printf '%s\\n' \"it's 42\" && echo '%d' > ran", ["it's 42"], f"\nDone. {close}"),
-                ("true && false", [], f"\nStopped with exit code 1. {close}"),
-                ("sh -c 'exit 7'", [], f"\nStopped with exit code 7. {close}"),
-                ("no-such-command-of-hue", [], missing),
-                (ask, [], None),                                         # as sudo asks for a password
-                ("echo begun && sleep 60", ["begun"], None),             # Ctrl-C
-            ]
-            if home is not None:
-                cases += [
-                    ("upg", ["overview", "aliased\n"], f"\nDone. {close}"),
-                    ("upg && upf 'a  b' && echo not this", ["overview", "aliased\n", "<a  b>\n"], f"\nStopped with exit code 3. {close}"),
-                ]
-            if home is not None and shutil.which("bash"):
-                # A command that starts such a shell of its own, as HUE 0.5.0 needed.
-                cases += [
-                    ("bash -ic 'upg'", ["aliased\n"], f"\nDone. {close}"),
-                    ("bash -ic 'upf x'", ["<x>\n"], f"\nStopped with exit code 3. {close}"),
-                ]
-            for command, shows, last in cases:
-                with self.subTest(shell=name, command=command), tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
-                    for file, lines in (one for one in (home, homes["bash"]) if one is not None):
+            for command, steps in commands.items():
+                with self.subTest(name, command=command), tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+                    for file, lines in rc.items():
                         (Path(folder) / file).parent.mkdir(parents=True, exist_ok=True)
                         (Path(folder) / file).write_text(lines, encoding="utf-8")
-                    terminal = self.terminal(command, shell, folder)
+                    path = None
+                    if name in ("nu", "gone", "no bash"):
+                        shell = f"{folder}/bin/{name}"
+                        (Path(folder) / "bin").mkdir()
+                    if name == "nu":
+                        Path(shell).symlink_to(shutil.which("false"))
+                    elif name == "no bash":
+                        path = f"{folder}/bin"
+                        for program in ("sh", "sleep"):
+                            (Path(path) / program).symlink_to(shutil.which(program))
+                    terminal = self.terminal(command, folder, shell, name != "switched off", path)
                     self.assertEqual(terminal.marked(), 1)               # it waits for Enter
                     terminal.press("\r")
-                    for text in shows:
-                        terminal.until(text)
-                    if command == ask:
-                        time.sleep(0.5)
-                        terminal.press("secret\r")
-                        terminal.until("got secret\n")
-                        last = f"\nDone. {close}"
-                    elif last is None:
-                        self.assertEqual(terminal.marked(), 1)           # it runs
-                        terminal.press("\x03")
-                        last = close
-                    terminal.until(last)
+                    for step in steps:
+                        if isinstance(step, tuple):
+                            time.sleep(0.3)
+                            self.assertEqual(terminal.marked(), 1)       # it runs
+                            terminal.press(step[0])
+                            step = step[1]
+                        before = terminal.until(step)
+                        if name in ("no bash", "switched off") and command == "upg":
+                            self.assertNotIn("overview", before)
                     self.assertEqual(terminal.marked(), 0)               # it has run
                     self.assertEqual(os.waitpid(terminal.pid, os.WNOHANG)[0], 0)  # the window is still open
                     told = (Path(folder) / "told").read_text()
@@ -462,7 +483,7 @@ Checked at 13:20.""")
 
     def test_closing_the_window_runs_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
-            self.terminal("touch closed", shutil.which("bash") or "/bin/sh", folder).close()
+            self.terminal("touch closed", folder).close()
             self.assertFalse((Path(folder) / "closed").exists())
 
     def test_the_glide(self) -> None:

@@ -126,7 +126,7 @@
       "label": "Channel"
     },
     "clean_command": {
-      "description": "As you type it in your terminal, aliases too. HUE opens one and waits for Enter. +5 keeps the five newest versions.",
+      "description": "Type it as in your terminal. HUE opens one and waits for Enter. +5 keeps the five newest versions.",
       "label": "Clean command"
     },
     "close_threshold": {
@@ -155,7 +155,7 @@
       "stalled": "Glyph when a blocker failed"
     },
     "optimize_command": {
-      "description": "As you type it in your terminal, aliases too. HUE opens one and waits for Enter.",
+      "description": "Type it as in your terminal. HUE opens one and waits for Enter.",
       "label": "Optimize command"
     },
     "refresh": {
@@ -163,8 +163,12 @@
       "label": "Refresh minutes"
     },
     "update_command": {
-      "description": "As you type it in your terminal, aliases too. HUE opens one and waits for Enter. For example: sudo nixos-rebuild switch --upgrade",
+      "description": "Type it as in your terminal. HUE opens one and waits for Enter. For example: sudo nixos-rebuild switch --upgrade",
       "label": "Update command"
+    },
+    "use_my_shell": {
+      "description": "Aliases work then, as in your terminal. Off: plain sh runs each command exactly as written.",
+      "label": "Run commands in my shell"
     }
   }
 }

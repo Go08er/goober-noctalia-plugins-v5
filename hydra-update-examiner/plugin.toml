@@ -77,6 +77,13 @@ label_key = "settings.optimize_command.label"
 description_key = "settings.optimize_command.description"
 default = "nix-store --optimise"
 
+[[setting]]
+key = "use_my_shell"
+type = "bool"
+label_key = "settings.use_my_shell.label"
+description_key = "settings.use_my_shell.description"
+default = true
+
 # The version is part of the file's name: after an update Noctalia starts the new
 # service only if its path is another one. Else the old service keeps running.
 [[service]]

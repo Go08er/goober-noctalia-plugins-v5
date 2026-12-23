@@ -8,7 +8,7 @@ local year, month = 2026, 12
 local config = {
     channel_preset = "nixos-unstable", refresh_interval_minutes = 60, close_threshold = 90,
     update_command = "echo 'new'", clean_command = CLEAN, optimize_command = "nix-store --optimise",
-    display_mode = "always", running_color = "primary", close_color = "primary", launched_color = "primary",
+    use_my_shell = true, display_mode = "always", running_color = "primary", close_color = "primary", launched_color = "primary",
     stalled_color = "error", running_glyph = "", close_glyph = "", launched_glyph = "download", stalled_glyph = "alert-circle",
 }
 local INSTALLED = "/nix/var/nix/profiles/system/nixos-version"
