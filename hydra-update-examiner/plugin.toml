@@ -85,7 +85,8 @@ description_key = "settings.use_my_shell.description"
 default = true
 
 # The version is part of the file's name: after an update Noctalia starts the new
-# service only if its path is another one. Else the old service keeps running.
+# service only if its path is another one. Else the old service keeps running, so
+# every change to HUE's code that is pushed needs a new version and a new name.
 [[service]]
 id = "status"
 entry = "service-0.5.1.luau"
