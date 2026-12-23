@@ -541,6 +541,24 @@ pkgs.testers.runNixOSTest (
       machine.sleep(2)
       assert machine.succeed("grep -F /evals /tmp/hydra-requests | cut -d' ' -f2") == "hydra-update-examiner/99.0.0\n"
 
+      # A new version whose service kept its file name: Noctalia keeps the old
+      # one, and after four seconds the panel says so.
+      assert noctalia_msg("panel-close").strip() == "ok"
+      machine.succeed(
+          "runuser -u ${testUser} -- sh -ec 'cd ${guestPluginRoot}; "
+          "sed -i s/99.0.0/99.0.1/ catalog.toml hydra-update-examiner/plugin.toml; "
+          "${lib.getExe pkgs.git} commit -qam unnamed'"
+      )
+      assert noctalia_msg("plugins update ${sourceName}").startswith("ok")
+      machine.wait_until_succeeds("grep -F 99.0.1 ${materializedPluginRoot}/plugin.toml")
+      machine.sleep(2)
+      assert noctalia_msg("panel-open ${pluginId}:actions").strip() == "ok"
+      machine.sleep(1)
+      asking = picture("silent-soon", "0,50 1280x670")
+      machine.sleep(6)
+      machine.fail(f"cmp -s {asking} {picture('silent-later', '0,50 1280x670')}")
+      assert noctalia_msg("panel-close").strip() == "ok"
+
       # Disabling the plugin while Hydra keeps it waiting ends quietly.
       asked = machine.succeed("wc -l < /tmp/hydra-requests").strip()
       machine.succeed("touch /tmp/hydra-slow")

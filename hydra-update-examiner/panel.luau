@@ -148,7 +148,7 @@ function onFrameTick()
     render()
 end
 
-function update() -- once a second, only while the panel is open
+function update() -- once a second, until the service answers
     if askedAt ~= nil and os.clock() - askedAt >= words.SILENT_SECONDS then
         askedAt = nil
         noctalia.state.set(STATUS_KEY, words.SILENT) -- the widget's tooltip says so too
@@ -160,6 +160,7 @@ function onOpen()
     glides = { blocking = bar.glide(), others = bar.glide() }
     status = words.mine(noctalia.state.get(STATUS_KEY)) or words.NOTHING_YET
     askedAt = os.clock()
+    panel.setWantsSecondTicks(true)
     render()
     send("status") -- the installed version can have changed
 end
@@ -173,6 +174,7 @@ noctalia.state.watch(STATUS_KEY, function(new)
         return
     end
     status, askedAt = new, nil
+    panel.setWantsSecondTicks(false)
     if open then
         render()
     end

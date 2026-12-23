@@ -26,6 +26,10 @@ SERVICE = SOURCES[MANIFEST["service"][0]["entry"]]
 CLEAN = next(one["default"] for one in MANIFEST["setting"] if one["key"] == "clean_command")
 
 
+# Before each entry, and once for the tests themselves.
+REQUIRE = "local modules = newModules()\nlocal function require(path) return modules[path] end\n"
+
+
 def texts() -> dict[str, str]:
     def walk(node: dict, prefix: str):
         for key, value in node.items():
@@ -84,7 +88,7 @@ class Terminal:
         for line in Path("/proc").glob("[0-9]*/cmdline"):
             try:
                 if os.getsid(int(line.parent.name)) == self.pid:
-                    found += b" hue-update " in b" " + line.read_bytes().replace(b"\0", b" ") + b" "
+                    found += b" hue-update " in line.read_bytes().replace(b"\0", b" ").strip()
             except OSError:
                 pass
         return found
@@ -107,12 +111,12 @@ class Hue(unittest.TestCase):
             self.fail("the standalone luau runtime is not on PATH")
         table = "{" + ",".join(f"[{json.dumps(k)}]={quoted(v)}" for k, v in texts().items()) + "}"
         modules = "\n".join(
-            f'modules["./{name}"] = (function()\n{SOURCES[name]}\nend)()'
+            f'chunks["./{name}"] = function()\n{SOURCES[name]}\nend'
             for name in ("lib/hydra.luau", "lib/words.luau", "lib/bar.luau", "lib/jobs.luau")
         )
         prelude = (
             f"local EVALS, CLEAN = {quoted(EVALS)}, {json.dumps(CLEAN)}\nlocal TEXTS = {table}\n{HOST}\n"
-            f"local modules = {{}}\nlocal function require(path) return modules[path] end\n{modules}\n"
+            f"{modules}\n{REQUIRE}"
         )
         with tempfile.TemporaryDirectory() as folder:
             script = Path(folder) / "test.luau"
@@ -123,14 +127,20 @@ class Hue(unittest.TestCase):
 
     def service(self, checks: str, before: str = "") -> str:
         """Run `checks` after the service has loaded; `before` sets the scene."""
-        return self.run_luau(before, f"local function load()\n{SERVICE}\nend\nload()", checks)
+        return self.run_luau(before, f"local function load()\n{REQUIRE}{SERVICE}\nend\nload()", checks)
 
     def hue(self, checks: str, before: str = "", service: bool = True) -> str:
         """The same with a widget and an open panel, or those two alone."""
         shown = (
-            f"local widget = entry(function()\n{SOURCES['widget.luau']}\nend)\n"
-            f"local actions = entry(function()\n{SOURCES['panel.luau']}\nend)\n"
-            "local function openPanel() panelOpen = true actions.onOpen() end\nopenPanel()\n"
+            f"local widget = entry(function()\n{REQUIRE}{SOURCES['widget.luau']}\nend)\n"
+            f"local actions = entry(function()\n{REQUIRE}{SOURCES['panel.luau']}\nend)\n"
+            "local function openPanel() panelOpen = true actions.onOpen() end\n"
+            "local function closePanel() panelOpen = false actions.onClose() end\n"
+            # Noctalia's two timers of a panel.
+            "local function frame() if panelOpen and panelTicks then actions.onFrameTick('16') end end\n"
+            "local function seconds(count)\n"
+            "    for _ = 1, count do wait(1) if panelOpen and panelSeconds then actions.update() end end\n"
+            "end\nopenPanel()\n"
         )
         return self.service(shown + checks, before) if service else self.run_luau(before, shown + checks)
 
@@ -148,29 +158,30 @@ class Hue(unittest.TestCase):
                 equal(state.hydra_command, "status")
                 assert(says(panelTree, "Checking | ")) assert(barTooltip:find("^Checking\\n"))
                 widget.onHover(true) assert(barTooltip:find("^Checking\\n"))      -- it could still come
-                wait(3) actions.update() assert(says(panelTree, "Checking | "))
+                seconds(3) assert(says(panelTree, "Checking | "))
                 noctalia.state.set("hue_status", {{ hue = "9.8.6", situation = "current" }})
-                wait(1) actions.update() assert(says(panelTree, {silent}))
+                seconds(1) assert(says(panelTree, {silent})) equal(panelSeconds, false)
                 assert(barTooltip:find("^HUE needs a restart\\nTurn it off and on under Plugins, or restart Noctalia.\\n"))
                 equal(find(panelTree, "Update").props.enabled, nil)              -- the three jobs don't need the service
                 noctalia.state.set("hue_status", {{ hue = "9.8.7", situation = "checking", blocking = {{ failed = 0, names = {{}} }}, others = {{ failed = 0, names = {{}} }} }})
                 assert(says(panelTree, "Checking | ")) assert(barTooltip:find("^Checking\\n"))
-                wait(600) actions.update() assert(says(panelTree, "Checking | "))   -- it spoke, so the check just takes long
+                seconds(60) assert(says(panelTree, "Checking | "))              -- it spoke, so the check just takes long
+                openPanel() equal(panelSeconds, true)
             """, before, service=False)
         # The tooltip finds out without the panel, and a closed panel does nothing.
         self.hue("""
-            actions.onClose() wait(4)
+            closePanel()
             local drawn = panelTree
-            actions.update() equal(panelTree, drawn) equal(state.hue_status, nil)
+            seconds(4) equal(panelTree, drawn) equal(state.hue_status, nil)
             widget.onHover(true) assert(barTooltip:find("^HUE needs a restart\\n"))
         """, service=False)
 
     def test_a_service_that_stops_answering(self) -> None:
         self.hue("""
-            wait(9000) actions.update() assert(reads(panelTree):find("^3 blockers to go"))
+            equal(panelSeconds, false) seconds(60) assert(reads(panelTree):find("^3 blockers to go"))
             table.clear(watchers.hydra_command)
-            openPanel() wait(4) assert(reads(panelTree):find("^3 blockers to go"))
-            actions.update() assert(reads(panelTree):find("^HUE needs a restart")) assert(barTooltip:find("^HUE needs a restart"))
+            openPanel() seconds(3) assert(reads(panelTree):find("^3 blockers to go"))
+            seconds(1) assert(reads(panelTree):find("^HUE needs a restart")) assert(barTooltip:find("^HUE needs a restart"))
         """)
 
     def test_the_first_check(self) -> None:
@@ -335,6 +346,9 @@ Checked at 13:20.""")
 
     def test_the_update_button(self) -> None:
         self.hue("""
+            for _, node in nodes(panelTree) do
+                assert(node.props.onClick == nil or type(actions[node.props.onClick]) == "function")
+            end
             local update = find(panelTree, "Update")
             equal(update.props.variant, "ghost") assert(update.props.opacity < 1) equal(update.props.enabled, nil)
             equal(update.props.tooltip, "Nothing new from NixOS yet.\\nRuns: echo 'new'")
@@ -497,15 +511,15 @@ Checked at 13:20.""")
             equal(long(), before) equal(short(), small) equal(panelTicks, true) equal(intervals[#intervals], 16)
             local last = before
             for _ = 1, 3 do
-                wait(0.1) actions.onFrameTick("16") widget.update()
+                wait(0.1) frame() widget.update()
                 assert(long() < last) last = long()
                 equal(panelTicks, true) equal(intervals[#intervals], 16)
             end
-            wait(0.2) actions.onFrameTick("16") widget.update()
+            wait(0.2) frame() widget.update()
             assert(math.abs(long() - 394 * 100 / 207) < 0.001) assert(math.abs(short() - 32 * 100 / 207) < 0.001)
             equal(panelTicks, false) equal(intervals[#intervals], 3600000)
             web.parts = { ok = 204, waiting = 3 }
-            actions.onClose() onIpc("force-refresh") openPanel()         -- opens where it is, without a glide
+            closePanel() onIpc("force-refresh") openPanel()              -- opens where it is, without a glide
             equal(long(), before) equal(panelTicks, false)
         """)
 

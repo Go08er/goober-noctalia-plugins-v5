@@ -1,7 +1,9 @@
 -- A stand-in for Noctalia: a clock, settings, state, files, processes, what is
 -- drawn, and an HTTP call that answers from `web`. JSON is written as Luau, so
 -- its shape is real and its syntax is not; the VM test runs the plugin on
--- Noctalia's own.
+-- Noctalia's own. It must never do more for the plugin than Noctalia does: each
+-- entry has its own modules, and a panel is ticked only while it is open and has
+-- asked for it.
 
 local wall, mono = 1797600000, 5000 -- 18 Dec 2026, 13:20 UTC
 local year, month = 2026, 12
@@ -18,18 +20,27 @@ local processes, terminals, hasTerminal = {}, {}, true
 local state, watchers = {}, {}
 local intervals, asked, headers, launched, logged, notices, errors = {}, {}, {}, {}, {}, {}, {}
 local settingsOpened, vertical = 0, false
-local panelTree, panelTicks, panelOpen, barTree, barTooltip = nil, false, false, nil, nil
+local panelTree, panelTicks, panelSeconds, panelOpen, barTree, barTooltip = nil, false, false, false, nil, nil
+local chunks = {} -- the plugin's modules, not run yet
 local held = nil -- set to {} to answer by hand with release()
 local date, time = os.date, os.time
 local os = { clock = function() return mono end, time = time }
 
+-- As JSON has it: a list, or names with values. Anything else in a table is lost.
 local function write(value)
     if type(value) ~= "table" then
         return if type(value) == "string" then string.format("%q", value) else tostring(value)
     end
     local parts = {}
-    for key, item in value do
-        table.insert(parts, `[{write(key)}]={write(item)}`)
+    for _, item in ipairs(value) do
+        table.insert(parts, write(item))
+    end
+    if #parts == 0 then
+        for key, item in value do
+            if type(key) == "string" then
+                table.insert(parts, `[{write(key)}]={write(item)}`)
+            end
+        end
     end
     return "{" .. table.concat(parts, ",") .. "}"
 end
@@ -118,7 +129,7 @@ noctalia = {
     processMatches = function(callback, needle)
         local found = false
         for _, line in processes do
-            found = found or (" " .. line .. " "):find(needle, 1, true) ~= nil
+            found = found or line:find(needle, 1, true) ~= nil
         end
         callback(found)
     end,
@@ -171,6 +182,7 @@ end })
 local panel = {
     render = function(tree) panelTree = tree end,
     setNeedsFrameTick = function(needs) panelTicks = needs end,
+    setWantsSecondTicks = function(wants) panelSeconds = wants end,
     close = function() panelOpen = false end,
 }
 local barWidget = {
@@ -210,6 +222,13 @@ local function find(tree, name)
         end
     end
     error("nothing is called " .. name)
+end
+
+local function newModules()
+    return setmetatable({}, { __index = function(loaded, path)
+        loaded[path] = chunks[path]()
+        return loaded[path]
+    end })
 end
 
 -- Each entry has its own globals, as in Noctalia.
