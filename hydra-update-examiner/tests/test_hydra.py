@@ -433,6 +433,8 @@ Checked at 13:20.""")
             "no-such-command-of-hue": [missing],
             # As sudo asks for a password.
             """sh -c 'printf "Password: "; read -r word < /dev/tty; echo "got $word"'""": ["Password: ", ("secret\r", "got secret\n"), done],
+            # Ctrl+Z does nothing.
+            "echo begun; sleep 1; echo slept": ["begun", ("\x1a", "slept\n"), done],
         }
         interrupted = {"echo begun && sleep 60": ["begun", ("\x03", stopped), close]}
         # `sh` ends with its command then, and the window closes.

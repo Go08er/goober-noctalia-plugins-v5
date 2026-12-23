@@ -16,12 +16,14 @@ done]]
 -- An interactive shell takes the terminal for itself; `set -m` makes this one
 -- take it back for the last Enter. When the window closes, only the step that runs
 -- would end; `setpriv` ends each shell with its parent, so no later step begins.
+-- Ctrl+Z would end the command too: nobody could take it up again.
 -- Only while the command waits or runs does a process carry "hue-update" as a
 -- word of its own, so that is what a second click looks for. The text here
 -- must never have that word: `$hue-update` is joined by the shell. The last
 -- `exit` keeps that process until the command has ended.
 local SCRIPT = [[hue=hue
 set -m
+stty susp undef 2>/dev/null
 tied="setpriv --pdeathsig HUP"; $tied sh -c : 2>/dev/null || tied=
 $tied sh -c 'printf "\n  %%s\n\n%%s" "$1" "$2"; read -r _ || exit
 %s
