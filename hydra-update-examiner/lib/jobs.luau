@@ -10,21 +10,23 @@ local OPENING_SECONDS = 3
 -- in for a shell we don't know. Without this part, or any such shell, `sh` runs it.
 local OWN_SHELL = [[case ${SHELL##*/} in bash | zsh | fish) own=$SHELL ;; *) own=bash ;; esac
 for shell in "$own" bash; do
-command -v "$shell" >/dev/null && { "$shell" -ic "$1"; exit; }
+command -v "$shell" >/dev/null && { $3 "$shell" -ic "$1"; exit; }
 done]]
 
 -- An interactive shell takes the terminal for itself; `set -m` makes this one
--- take it back for the last Enter.
+-- take it back for the last Enter. When the window closes, only the step that runs
+-- would end; `setpriv` ends each shell with its parent, so no later step begins.
 -- Only while the command waits or runs does a process carry "hue-update" as a
 -- word of its own, so that is what a second click looks for. The text here
 -- must never have that word: `$hue-update` is joined by the shell. The last
 -- `exit` keeps that process until the command has ended.
 local SCRIPT = [[hue=hue
 set -m
-sh -c 'printf "\n  %%s\n\n%%s" "$1" "$2"; read -r _ || exit
+tied="setpriv --pdeathsig HUP"; $tied sh -c : 2>/dev/null || tied=
+$tied sh -c 'printf "\n  %%s\n\n%%s" "$1" "$2"; read -r _ || exit
 %s
 eval "$1"
-exit $?' "$hue-%s" %s %s
+exit $?' "$hue-%s" %s %s "$tied"
 code=$?
 noctalia msg plugin goober/hydra-update-examiner:status all status >/dev/null 2>&1
 case $code in 0) end=%s ;; 127) end=%s ;; *) end=%s"$code." ;; esac

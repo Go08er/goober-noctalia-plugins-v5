@@ -503,6 +503,21 @@ Checked at 13:20.""")
                     if "> ran" in command:
                         self.assertEqual((Path(folder) / "ran").read_text(), "%d\n")
 
+    @unittest.skipUnless(shutil.which("setpriv"), "needs setpriv")
+    def test_closing_the_window_ends_a_command_of_several_steps(self) -> None:
+        for name, own in (("bash", True), ("zsh", True), ("fish", True), ("bash", False)):
+            if shutil.which(name) is None:
+                continue
+            with self.subTest(name, own=own), tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+                (Path(folder) / ".zshrc").touch()                        # else zsh asks to make one
+                terminal = self.terminal("echo begun; sleep 1; touch second", folder, shutil.which(name), own)
+                terminal.press("\r")
+                terminal.until("begun\n")
+                time.sleep(0.3)
+                terminal.close()
+                time.sleep(2)
+                self.assertFalse((Path(folder) / "second").exists())
+
     def test_closing_the_window_runs_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             self.terminal("touch closed", folder).close()
