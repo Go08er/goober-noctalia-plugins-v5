@@ -11,8 +11,7 @@ local OPENING_SECONDS = 3
 local OWN_SHELL = [[own=$SHELL; case ${own##*/} in nu | elvish) own=bash ;; esac
 for shell in "$own" bash; do
 command -v "$shell" >/dev/null && { "$shell" -ic "$1"; exit; }
-done
-]]
+done]]
 
 -- An interactive shell takes the terminal for itself; `set -m` makes this one
 -- take it back for the last Enter.
@@ -23,7 +22,8 @@ done
 local SCRIPT = [[hue=hue
 set -m
 sh -c 'printf "\n  %%s\n\n%%s" "$1" "$2"; read -r _ || exit
-%seval "$1"
+%s
+eval "$1"
 exit $?' "$hue-%s" %s %s
 code=$?
 noctalia msg plugin goober/hydra-update-examiner:status all status >/dev/null 2>&1
