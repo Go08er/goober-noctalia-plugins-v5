@@ -6,9 +6,9 @@ local PROFILES = "/nix/var/nix/profiles"
 -- A new terminal needs a moment before it can be found among the processes.
 local OPENING_SECONDS = 3
 
--- Runs the command as the user's own terminal would, so aliases work. nushell and
--- elvish have no `-ic`. Without this part, or any such shell, `sh` runs it.
-local OWN_SHELL = [[own=$SHELL; case ${own##*/} in nu | elvish) own=bash ;; esac
+-- Runs the command as the user's own terminal would, so aliases work; bash stands
+-- in for a shell we don't know. Without this part, or any such shell, `sh` runs it.
+local OWN_SHELL = [[case ${SHELL##*/} in bash | zsh | fish) own=$SHELL ;; *) own=bash ;; esac
 for shell in "$own" bash; do
 command -v "$shell" >/dev/null && { "$shell" -ic "$1"; exit; }
 done]]

@@ -451,7 +451,7 @@ Checked at 13:20.""")
             "bash": always | interrupted | aliases | nested,
             "zsh": always | interrupted | aliases | nested,
             "fish": always | interrupted | aliases | nested,
-            "nu": always | interrupted | aliases,                                      # has no `-ic`: bash runs it
+            "nu": always | interrupted | aliases,                                      # one we don't know: bash runs it
             "gone": always | interrupted | aliases,                      # isn't there: the same
             "no bash": always | closes | {"upg": [missing]},
             "switched off": always | closes | nested | {"upg": [missing]},
