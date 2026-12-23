@@ -160,8 +160,8 @@ noctalia msg panel-toggle goober/hydra-update-examiner:actions
   removed versions go with the next rebuild.
 - On Noctalia 5.0.0-beta.8 the number in the bar has the normal text color.
 - If your `~/.bashrc` ends the shell, or always replaces it with another one
-  (`exec`), the command never runs, and HUE can still say *Done.* Turn off **Run commands in
-  my shell**.
+  (`exec`), the command never runs, and HUE can still say *Done.* Turn off
+  **Run commands in my shell**.
 - If your `~/.bashrc` starts fish (the NixOS wiki's way), HUE still runs bash,
   so fish's aliases aren't found. Write `fish -ic 'my-alias'`. fish
   abbreviations don't work at all.
