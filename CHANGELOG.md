@@ -28,6 +28,11 @@ All notable staging changes will be recorded here.
   the non-blocking builds. Once all blockers pass, the widget's bar can drop
   back to its start while thousands of non-blocking builds remain, even though
   the update is closer.
+- **Non-blocking** no longer shows *all finished* with a check mark while some
+  of its builds are still running. Before, when blockers finished between
+  checks, those old numbers could make **Non-blocking** look done and then
+  drop back; now it stays at *1 left* until both counts are checked again and
+  none of its builds remain.
 
 ## 2026-12-22 — HUE 0.5.1
 
