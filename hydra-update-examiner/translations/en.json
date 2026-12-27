@@ -122,7 +122,7 @@
   },
   "settings": {
     "bar_builds": {
-      "description": "A bar shows the last builds up to this number and stays empty while more are left. Set it above the total (about 160,000) to show all builds.",
+      "description": "How many builds a bar stands for at most. While more are left, it stays at its start. Set it above the total (about 160,000 for NixOS unstable) to show all builds.",
       "label": "Builds per bar"
     },
     "channel": {

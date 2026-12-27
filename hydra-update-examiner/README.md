@@ -22,7 +22,9 @@ clean-up or optimize command in a terminal.
 ## What you see
 
 **In the bar:** a small bar and how many builds are left, such as `15` or
-`6.2k`. A download icon means an update is ready. A warning means a blocker
+`6.2k`. It shows the blockers first and switches to the other builds once they
+have all passed. That can drop the bar back to its start even though the update
+is closer. A download icon means an update is ready. A warning means a blocker
 failed. A crossed-out cloud means HUE can't reach Hydra. Hover for details.
 Left or right click opens the panel. Middle click opens the widget's settings.
 
@@ -32,13 +34,14 @@ Left or right click opens the panel. Middle click opens the widget's settings.
   *Blockers passed*, *Update ready*, *A blocker failed* or *Can't reach Hydra*.
   One line below it says more.
 - Two bars. **Blocking** counts the builds that must all pass before the
-  channel can move. **Non-blocking** counts everything else Hydra builds.
-  Because Hydra reuses nearly all of its roughly 160,000 builds from the round
-  before, a bar shows only the last 5,000 by default (**Blocking**, with about
-  200, still shows them all). Beside **Non-blocking** you see only how many are
-  left; hover the widget in the bar for the full numbers. You can change 5,000
-  in **Builds per bar**, or set it above the total to show all builds and both
-  numbers.
+  channel can move. **Non-blocking** counts everything else Hydra builds. For
+  each new version of a channel, Hydra checks all builds again (about 160,000
+  on NixOS unstable) and reuses nearly all results from the time before. By
+  default a bar therefore stands for at most 5,000 builds and stays at its
+  start while more are left (**Blocking**, with far fewer, still shows them
+  all). Beside **Non-blocking** you see only how many are left; hover the
+  widget in the bar for the full numbers. You can change 5,000 in **Builds per
+  bar**, or set it above the total to show all builds and both numbers.
 - Three buttons: **Update**, **Clean** and **Optimize**. Each one always works.
   Update is filled in when an update is ready.
 - Three small buttons: check again, open Hydra in the browser, and settings.
@@ -102,7 +105,7 @@ The plugin settings apply to every HUE widget:
 | Exact channel | empty | A channel name such as `nixos-26.05`, used when Channel is "Exact channel". |
 | Refresh minutes | 60 | How often HUE asks Hydra, from 1 to 1440. |
 | Nearly done at | 90 | Once this percentage of the round's last builds (up to **Builds per bar**, 500 or fewer left by default) is finished, the widget uses its "nearly done" color and glyph. From the same share of all builds on, HUE asks about the blockers more often. |
-| Builds per bar | 5000 | How many of the last builds a bar shows, from 500 to 250,000. It stays empty while more are left. Set it above the total (about 160,000) to show all builds. |
+| Builds per bar | 5000 | How many builds a bar stands for at most, from 500 to 250,000. While more are left, it stays at its start. Set it above the total (about 160,000 for NixOS unstable) to show all builds. |
 | Update, Clean, Optimize command | see above | What the three buttons run. |
 | Run commands in my shell | on | Runs the three commands in your shell, so aliases work. Off: `sh` runs them as written. |
 
