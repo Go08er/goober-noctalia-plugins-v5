@@ -101,7 +101,7 @@ The plugin settings apply to every HUE widget:
 | Channel | NixOS unstable | The channel to follow. See [Supported channels](#supported-channels). |
 | Exact channel | empty | A channel name such as `nixos-26.05`, used when Channel is "Exact channel". |
 | Refresh minutes | 60 | How often HUE asks Hydra, from 1 to 1440. |
-| Nearly done at | 90 | Once this percentage of a bar's builds is finished, the widget uses its "nearly done" color and glyph. From the same share of all builds on, HUE asks about the blockers more often. |
+| Nearly done at | 90 | Once this percentage of the round's last builds (up to **Builds per bar**, 500 or fewer left by default) is finished, the widget uses its "nearly done" color and glyph. From the same share of all builds on, HUE asks about the blockers more often. |
 | Builds per bar | 5000 | How many of the last builds a bar shows, from 500 to 250,000. It stays empty while more are left. Set it above the total (about 160,000) to show all builds. |
 | Update, Clean, Optimize command | see above | What the three buttons run. |
 | Run commands in my shell | on | Runs the three commands in your shell, so aliases work. Off: `sh` runs them as written. |

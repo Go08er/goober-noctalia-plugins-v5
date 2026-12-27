@@ -134,7 +134,7 @@
       "label": "Clean command"
     },
     "close_threshold": {
-      "description": "Once this percentage of a bar's builds is finished, the widget uses its \"nearly done\" color and glyph. From the same share of all builds on, HUE asks about the blockers more often.",
+      "description": "Once this percentage of the round's last builds (up to Builds per bar, 500 or fewer left by default) is finished, the widget uses its \"nearly done\" color and glyph. From the same share of all builds on, HUE asks about the blockers more often.",
       "label": "Nearly done at"
     },
     "colors": {
