@@ -9,7 +9,7 @@ local GLIDE_SECONDS = 0.4
 local M = {}
 
 -- A length that glides forward to its new value and otherwise stands still.
--- It goes back at once: something new has begun then, and nothing drains away.
+-- It goes back at once: a bar that drains would look like an error.
 -- Returns where it is now, and whether it is still on its way.
 function M.glide()
     local from, to, since = nil, nil, nil
@@ -41,10 +41,15 @@ function M.draw(part, size, look, glide)
 
     local nodes = {}
     if done > 0 then
-        local shown = math.min(math.max(height, done), width - failed)
         table.insert(
             nodes,
-            ui.box({ key = "done", width = shown, height = height, radius = height / 2, fill = look.done })
+            ui.box({
+                key = "done",
+                width = math.max(height, done),
+                height = height,
+                radius = height / 2,
+                fill = look.done,
+            })
         )
     end
     table.insert(nodes, ui.spacer({ key = "left", flexGrow = 1 }))

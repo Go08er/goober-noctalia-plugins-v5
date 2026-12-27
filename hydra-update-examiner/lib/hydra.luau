@@ -156,12 +156,12 @@ local function blocked(gate)
     return gate.finished and gate.status ~= "succeeded"
 end
 
--- How far builds are: how many of the bar's `scale` are done. The bar stands for
--- the last `bound` builds at most. Hydra takes over nearly all of the 160,000
--- from the evaluation before, so a bar for all of them would hardly move.
+-- The share of a bar that is done, and how many builds it stands for: the last
+-- `bound` at most. Hydra takes over nearly all of the 160,000 from the
+-- evaluation before, so a bar for all of them would hardly move.
 local function reached(left, total, bound)
     local scale = math.max(math.min(total, bound), 1)
-    return math.max(scale - left, 0), scale
+    return math.max(scale - left, 0) / scale, scale
 end
 
 -- Close to the end, or already failed: worth asking about more often. This
@@ -379,20 +379,20 @@ local function blocking(entry, bound)
     local parts = gate.parts
     if M.published(entry) or gate.status == "succeeded" then
         local total = if parts ~= nil then parts.total else nil
-        local _, scale = reached(0, total or 0, bound)
-        return { total = total, scale = scale, done = total, left = 0, failed = 0, share = 1, names = {} }
+        local share, scale = reached(0, total or 0, bound)
+        return { total = total, scale = scale, done = total, left = 0, failed = 0, share = share, names = {} }
     elseif parts == nil or parts.total == 0 then
         return { failed = 0, names = {} }
     end
     local left, failed = #parts.waiting, #parts.failed
-    local done, scale = reached(left + failed, parts.total, bound)
+    local share, scale = reached(left + failed, parts.total, bound)
     return {
         total = parts.total,
         scale = scale,
         done = parts.total - left - failed,
         left = left,
         failed = failed,
-        share = done / scale,
+        share = share,
         names = names(if failed > 0 then parts.failed elseif left * 10 <= parts.total then parts.waiting else {}),
     }
 end
@@ -407,13 +407,13 @@ local function others(entry, blockers, bound)
     local left = math.clamp(evaluation.queued - waiting, 0, total)
     -- Without the number of blockers these can't be told apart from them.
     local known = blockers.total ~= nil
-    local done, scale = reached(left, total, bound)
+    local share, scale = reached(left, total, bound)
     return {
         total = if known then total else nil,
         scale = scale,
         done = if known then total - left else nil,
         left = left,
-        share = done / scale,
+        share = share,
         failed = 0,
         names = {},
     }
@@ -469,12 +469,11 @@ function M.read(entry, threshold, version, bound)
     local rest = others(entry, blockers, bound)
     local ready = M.updateReady(entry, version)
     local evaluation = entry.evaluation
-    local done, scale =
-        reached(evaluation.queued, evaluation.succeeded + evaluation.failed + evaluation.queued, bound)
+    local share = reached(evaluation.queued, evaluation.succeeded + evaluation.failed + evaluation.queued, bound)
     return {
         situation = if ready then "ready" else situation(entry, blockers, rest),
         ready = ready,
-        close = done * 100 >= scale * threshold and not M.published(entry),
+        close = share >= threshold / 100 and not M.published(entry),
         blocking = blockers,
         others = rest,
         channel = entry.channel,

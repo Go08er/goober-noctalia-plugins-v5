@@ -552,10 +552,12 @@ Checked at 13:20.""")
             end
             check(150)                                                   -- back in the middle of one, too
             assert(math.abs(long() - 394 * 150 / 207) < 0.001) equal(panelTicks, false)
+            check(180) wait(0.1) frame() last = long()
+            check(200) frame() equal(long(), last)                       -- a new goal on the way: on from where it is
             check(204) wait(0.5) frame() widget.update()
             assert(math.abs(long() - before) < 0.001) assert(math.abs(short() - small) < 0.001)
             equal(panelTicks, false) equal(intervals[#intervals], 3600000)
-            closePanel() check(150) check(204) openPanel()   -- opens where it is, without a glide
+            check(150) closePanel() check(204) openPanel()               -- opens where it is, without a glide
             equal(long(), before) equal(panelTicks, false)
         """)
 
@@ -609,6 +611,16 @@ Checked at 13:20.""")
             wait(3600) held = {} update()                                -- while Hydra still thinks
             config.bar_builds = 2000 onConfigChanged()
             equal(status().others.share, 0.5)                            -- a new setting shows at once
+            release() config.bar_builds = nil onConfigChanged()
+            equal(status().others.scale, 5000)                           -- without one, as the manifest has it
+        """)
+        self.assertEqual(next(s["default"] for s in MANIFEST["setting"] if s["key"] == "bar_builds"), 5000)
+        # Nearly done is what is left of all builds, the blockers and their job included.
+        self.service("""
+            web.parts = { ok = 200, waiting = 7 } web.counts = { 160238, 0, 501 }
+            onIpc("force-refresh") equal(status().others.left, 493) equal(status().close, false)
+            web.counts = { 160239, 0, 500 }
+            onIpc("force-refresh") equal(status().others.left, 492) equal(status().close, true)
         """)
         # The same rule for the blockers, those that failed included. The numbers stay whole.
         self.service("""
