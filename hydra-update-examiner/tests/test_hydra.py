@@ -559,6 +559,11 @@ Checked at 13:20.""")
             equal(panelTicks, false) equal(intervals[#intervals], 3600000)
             check(150) closePanel() check(204) openPanel()               -- opens where it is, without a glide
             equal(long(), before) equal(panelTicks, false)
+            -- the last blocker is done and 6,226 others are left: the widget's bar begins again, at once
+            web.gate.finished, web.gate.buildstatus, web.parts = 1, 0, { ok = 207 }
+            web.counts = { web.counts[1] + web.counts[3] - 6226, web.counts[2], 6226 }
+            onIpc("force-refresh")
+            equal(reads(barTree), "6.2k") equal(short(), find(barTree, "done").props.height)
         """)
 
     def test_the_bars(self) -> None:
@@ -742,6 +747,23 @@ Checked at 13:20.""")
             web.counts, web.parts = { 98, 1, 13 }, { ok = 52, waiting = 10 }
             since() wait(3600) update() equal(since(), "revision evals parts")
             assert(reads(panelTree):find("Blocking | 52 of 62 | 10 left | Non-blocking | 47 of 49 | 2 left", 1, true))
+            config.refresh_interval_minutes = 1
+            web.counts, web.parts = { 108, 1, 3 }, { ok = 61, waiting = 1 } -- nine of them and one other have finished
+            wait(60) update() equal(since(), "revision evals gate")
+            assert(reads(panelTree):find("Non-blocking | 48 of 49 | 1 left", 1, true)) -- not "finished" from old numbers
+            wait(14 * 60) update() equal(since(), "revision evals gate parts")
+            assert(reads(panelTree):find("Blocking | 61 of 62 | 1 left | Non-blocking | 48 of 49 | 1 left", 1, true))
+            web.counts = { 109, 1, 2 }
+            wait(15 * 60) update() equal(since(), "revision evals gate parts")
+            assert(reads(panelTree):find("Blocking | 61 of 62 | 1 left | Non-blocking | 49 of 49 | <check>", 1, true))
+            web.counts = { 110, 1, 1 }                                   -- no others were left: that can't change
+            wait(60) update() equal(since(), "revision evals")
+            assert(reads(panelTree):find("Non-blocking | 49 of 49 | <check>", 1, true))
+        """, "web.counts, web.parts = { 60, 1, 51 }, { ok = 22, waiting = 40 }")
+        self.hue("""
+            web.counts, web.parts = { 70, 1, 41 }, { ok = 32, waiting = 30 } -- just as many as were waiting, with the gate
+            since() wait(3600) update() equal(since(), "revision evals parts")
+            assert(reads(panelTree):find("Blocking | 32 of 62 | 30 left | Non-blocking | 39 of 49 | 10 left", 1, true))
         """, "web.counts, web.parts = { 60, 1, 51 }, { ok = 22, waiting = 40 }")
 
     def test_blockers_go_on_after_one_has_failed(self) -> None:

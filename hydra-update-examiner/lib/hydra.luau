@@ -209,12 +209,14 @@ function M.check(saved, options, fetch, done)
         local gate, tries = entry.gate, entry.tries
         if gate.id == 0 then
             return finish()
-        elseif gate.parts ~= nil and not force then
+        end
+        local queued = entry.evaluation.queued - (if gate.finished then 0 else 1)
+        if gate.parts ~= nil and not force then
             local waiting = #gate.parts.waiting
             -- The gate fails with its first part, and the others go on.
             local over = gate.finished and waiting == 0
-            -- More are waiting than Hydra has left: some have finished since.
-            local often = hot(entry, threshold) or waiting >= entry.evaluation.queued
+            -- As many were waiting as Hydra has left: some may have finished since.
+            local often = hot(entry, threshold) or waiting >= queued
             if over or not due(gate.parts.checkedAt, if often then 15 * MINUTE else 6 * HOUR, now) then
                 return finish()
             end
@@ -234,7 +236,7 @@ function M.check(saved, options, fetch, done)
             elseif read == nil then
                 return done(saved, if body == nil then "constituents_failed" else "constituents_invalid", { build = gate.id })
             end
-            read.checkedAt = now
+            read.checkedAt, read.othersLeft = now, queued - #read.waiting
             entry.gate = table.clone(gate)
             entry.gate.parts = read
             finish()
@@ -403,8 +405,12 @@ local function others(entry, blockers, bound)
     local evaluation, gate = entry.evaluation, entry.gate or {}
     local all = evaluation.succeeded + evaluation.failed + evaluation.queued
     local total = all - (blockers.total or 0) - (if gate.id == 0 then 0 else 1)
-    local waiting = (blockers.left or 0) + (if gate.finished == false and gate.id ~= 0 then 1 else 0)
-    local left = math.clamp(evaluation.queued - waiting, 0, total)
+    local queued = evaluation.queued - (if gate.finished == false and gate.id ~= 0 then 1 else 0)
+    -- The blockers can have been counted hours before the queue. If others were
+    -- left at that time, the last of them stays until both are counted again.
+    local before = if gate.parts ~= nil then gate.parts.othersLeft or 0 else 0
+    local least = if before > 0 and queued > 0 then 1 else 0
+    local left = math.clamp(math.max(queued - (blockers.left or 0), least), 0, total)
     -- Without the number of blockers these can't be told apart from them.
     local known = blockers.total ~= nil
     local share, scale = reached(left, total, bound)
