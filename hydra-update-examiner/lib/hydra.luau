@@ -379,7 +379,8 @@ local function blocking(entry, bound)
     local parts = gate.parts
     if M.published(entry) or gate.status == "succeeded" then
         local total = if parts ~= nil then parts.total else nil
-        return { total = total, scale = total, done = total, left = 0, failed = 0, share = 1, names = {} }
+        local _, scale = reached(0, total or 0, bound)
+        return { total = total, scale = scale, done = total, left = 0, failed = 0, share = 1, names = {} }
     elseif parts == nil or parts.total == 0 then
         return { failed = 0, names = {} }
     end

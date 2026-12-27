@@ -606,6 +606,7 @@ Checked at 13:20.""")
             onIpc("force-refresh")
             local rest = status().others
             equal(rest.total, nil) equal(rest.left, 1000) equal(rest.share, 0.8)
+            wait(3600) held = {} update()                                -- while Hydra still thinks
             config.bar_builds = 2000 onConfigChanged()
             equal(status().others.share, 0.5)                            -- a new setting shows at once
         """)
@@ -619,8 +620,8 @@ Checked at 13:20.""")
         """)
         # Blockers are asked about as often as before, however empty the bar is.
         self.service("""
-            web.counts = { 154739, 2000, 4000 }
-            onIpc("force-refresh") equal(status().close, false) since()
+            web.counts = { 152739, 2000, 6000 }
+            onIpc("force-refresh") equal(status().close, false) equal(status().others.share, 0) since()
             wait(3600) update() equal(since(), "revision evals gate parts")
         """)
 
@@ -631,6 +632,12 @@ Checked at 13:20.""")
             assert(barTooltip:find("Non-blocking: 160,288 of 160,531 finished", 1, true))
             config.bar_builds = 250000 onIpc("force-refresh")
             equal(rest(), "160,288 of 160,531 | 243 left")
+            local function blockers() return (reads(panelTree):match("| Blocking | (.-) | Non%-blocking")) end
+            config.bar_builds = 100
+            web.parts = { ok = 200, failed = 7 } onIpc("force-refresh")
+            equal(blockers(), "7 failed")                                -- none is left, but they didn't all pass
+            web.parts = { ok = 207 } web.gate.finished, web.gate.buildstatus = 1, 0 onIpc("force-refresh")
+            equal(blockers(), "all passed | <check>")
         """)
 
     def test_the_widget_settings(self) -> None:

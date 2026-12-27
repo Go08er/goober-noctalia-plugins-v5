@@ -100,7 +100,7 @@ end
 -- stands for fewer builds than there are: 157,000 of 158,000 isn't four fifths.
 function M.count(part, all)
     if part.total ~= nil and part.scale < part.total then
-        return if part.left == 0 then all else ""
+        return if part.left == 0 and part.failed == 0 then all else ""
     elseif part.total ~= nil then
         return noctalia.tr("count.of", { done = M.number(part.done), total = M.number(part.total) })
     elseif part.left == 0 then
