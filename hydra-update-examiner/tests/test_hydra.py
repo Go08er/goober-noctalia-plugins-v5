@@ -765,6 +765,22 @@ Checked at 13:20.""")
             since() wait(3600) update() equal(since(), "revision evals parts")
             assert(reads(panelTree):find("Blocking | 32 of 62 | 30 left | Non-blocking | 39 of 49 | 10 left", 1, true))
         """, "web.counts, web.parts = { 60, 1, 51 }, { ok = 22, waiting = 40 }")
+        self.hue("""
+            config.refresh_interval_minutes = 1                          -- all but one finish, the gate job, too
+            web.gate.finished, web.gate.buildstatus = 1, 0
+            web.counts, web.parts = { 110, 1, 1 }, { ok = 62 }
+            since() wait(60) update() equal(since(), "revision evals")
+            assert(reads(panelTree):find("Non-blocking | 48 of 49 | 1 left", 1, true))
+            wait(4 * 60) update() equal(since(), "revision evals gate parts")
+            assert(reads(panelTree):find("Blocking | 62 of 62 | <check> | Non-blocking | 48 of 49 | 1 left", 1, true))
+        """, "web.counts, web.parts = { 60, 1, 51 }, { ok = 22, waiting = 40 }")
+        self.hue("""
+            for hour = 1, 6 do                                           -- only blockers wait, and they take their time
+                since() wait(3600) update()
+                equal(since():find("parts") ~= nil, hour == 6)
+                assert(reads(panelTree):find("Blocking | 22 of 62 | 40 left | Non-blocking | 49 of 49 | <check>", 1, true))
+            end
+        """, "web.counts, web.parts = { 70, 1, 41 }, { ok = 22, waiting = 40 }")
 
     def test_blockers_go_on_after_one_has_failed(self) -> None:
         self.hue("""

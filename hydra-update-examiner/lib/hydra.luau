@@ -215,8 +215,10 @@ function M.check(saved, options, fetch, done)
             local waiting = #gate.parts.waiting
             -- The gate fails with its first part, and the others go on.
             local over = gate.finished and waiting == 0
-            -- As many were waiting as Hydra has left: some may have finished since.
-            local often = hot(entry, threshold) or waiting >= queued
+            -- More were waiting than Hydra has left, or just as many beside
+            -- others: some have finished since.
+            local old = waiting > queued or waiting == queued and gate.parts.othersLeft ~= 0
+            local often = hot(entry, threshold) or old
             if over or not due(gate.parts.checkedAt, if often then 15 * MINUTE else 6 * HOUR, now) then
                 return finish()
             end
@@ -406,10 +408,11 @@ local function others(entry, blockers, bound)
     local all = evaluation.succeeded + evaluation.failed + evaluation.queued
     local total = all - (blockers.total or 0) - (if gate.id == 0 then 0 else 1)
     local queued = evaluation.queued - (if gate.finished == false and gate.id ~= 0 then 1 else 0)
-    -- The blockers can have been counted hours before the queue. If others were
-    -- left at that time, the last of them stays until both are counted again.
-    local before = if gate.parts ~= nil then gate.parts.othersLeft or 0 else 0
-    local least = if before > 0 and queued > 0 then 1 else 0
+    -- The blockers can have been counted hours before the queue, and the gate
+    -- minutes before. Unless no others were left at that time, the last of them
+    -- stays until all are counted again.
+    local none = gate.parts ~= nil and gate.parts.othersLeft == 0
+    local least = if none or evaluation.queued == 0 then 0 else 1
     local left = math.clamp(math.max(queued - (blockers.left or 0), least), 0, total)
     -- Without the number of blockers these can't be told apart from them.
     local known = blockers.total ~= nil
