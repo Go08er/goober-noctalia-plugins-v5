@@ -49,12 +49,17 @@ local function threshold()
     return tonumber(noctalia.getConfig("close_threshold")) or 90
 end
 
+-- How many builds a bar stands for at most.
+local function bound()
+    return tonumber(noctalia.getConfig("bar_builds")) or 5000
+end
+
 local function publish()
     local version = noctalia.readFile(INSTALLED)
     version = if version ~= nil then noctalia.string.trim(version) else nil
     local status
     if entry ~= nil then
-        status = hydra.read(entry, threshold(), version or "")
+        status = hydra.read(entry, threshold(), version or "", bound())
         status.time = noctalia.formatTime(noctalia.timeFormat(), entry.observedAt)
         local day = noctalia.formatTime("%b %-d", entry.observedAt)
         status.day = if day ~= noctalia.formatTime("%b %-d") then day else nil

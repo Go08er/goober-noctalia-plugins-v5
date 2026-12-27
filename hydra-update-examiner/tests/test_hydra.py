@@ -226,35 +226,35 @@ class Hue(unittest.TestCase):
             published + updated: (
                 "Up to date", "Nothing newer is being built.", "all passed | <check>", "all finished | <check>", ""),
             "web.parts = { ok = 2, waiting = 205 } web.counts = { 412, 0, 160327 }": (
-                "Up to date", "The next version has just begun.", "2 of 207 | 205 left", "410 of 160,531 | 160,121 left", "205"),
+                "Up to date", "The next version has just begun.", "2 of 207 | 205 left", "160,121 left", "205"),
             "web.parts = { ok = 150, waiting = 57 }": (
-                "Up to date", "The next version is being built.", "150 of 207 | 57 left", "160,342 of 160,531 | 189 left", "57"),
+                "Up to date", "The next version is being built.", "150 of 207 | 57 left", "189 left", "57"),
             "": (
                 "3 blockers to go", "iso_graphical, chromium and firefox-esr-unwrapped",
-                "204 of 207 | 3 left", "160,288 of 160,531 | 243 left", "3"),
+                "204 of 207 | 3 left", "243 left", "3"),
             "web.parts = { ok = 206, waiting = 1 }": (
-                "1 blocker to go", "firefox-esr-unwrapped", "206 of 207 | 1 left", "160,286 of 160,531 | 245 left", "1"),
+                "1 blocker to go", "firefox-esr-unwrapped", "206 of 207 | 1 left", "245 left", "1"),
             passed + "web.counts = { 151680, 2833, 6226 }": (
                 "Blockers passed", "The update comes when the rest has finished.",
-                "207 of 207 | <check>", "154,305 of 160,531 | 6,226 left", "6.2k"),
+                "207 of 207 | <check>", "6,226 left", "6.2k"),
             passed + "web.counts = { 157906, 2833, 0 }": (
-                "Blockers passed", "The update should come soon.", "207 of 207 | <check>", "160,531 of 160,531 | <check>", ""),
+                "Blockers passed", "The update should come soon.", "207 of 207 | <check>", "all finished | <check>", ""),
             published: (
                 "Update ready", "The channel has moved to a new version.",
                 "all passed | <check>", "all finished | <check>", "<download>"),
             "web.parts = { ok = 206, failed = 1 }": (
                 "A blocker failed", "firefox-esr-unwrapped must be fixed first.",
-                "206 of 207 | 1 failed", "160,285 of 160,531 | 246 left", "<alert-circle>"),
+                "206 of 207 | 1 failed", "246 left", "<alert-circle>"),
             "web.parts = { ok = 204, failed = 3 }": (
                 "3 blockers failed", "iso_graphical, chromium and 1 more must be fixed first.",
-                "204 of 207 | 3 failed", "160,285 of 160,531 | 246 left", "<alert-circle>"),
+                "204 of 207 | 3 failed", "246 left", "<alert-circle>"),
             "web.gate.finished, web.gate.buildstatus, web.down.parts = 1, 1, true": (
                 "A blocker failed", "Hydra doesn't say which one.", "not known yet", "247 left", "<alert-circle>"),
             "web.gate = nil": (
                 "Up to date", "The next version is being built.", "not known yet", "247 left", ""),
             "files[INSTALLED] = nil web.parts = { ok = 150, waiting = 57 }": (
                 "Version unknown", "The next version is being built.",
-                "150 of 207 | 57 left", "160,342 of 160,531 | 189 left", "57"),
+                "150 of 207 | 57 left", "189 left", "57"),
             "web.down.revision = true": (
                 "Can't reach Hydra", "HUE will try again by itself.", "not known yet", "not known yet", "<cloud-off>"),
             "config.channel_preset, config.custom_channel = 'custom', 'nixos-large'": (
@@ -267,7 +267,7 @@ class Hue(unittest.TestCase):
         self.hue("""
             web.down.evals = true
             wait(3600) actions.onRefresh()
-            equal(reads(panelTree), "Can't reach Hydra | This is how it was at 13:20. | Blocking | 204 of 207 | 3 left | Non-blocking | 160,288 of 160,531 | 243 left")
+            equal(reads(panelTree), "Can't reach Hydra | This is how it was at 13:20. | Blocking | 204 of 207 | 3 left | Non-blocking | 243 left")
             equal(reads(barTree), "<cloud-off>")
             equal(find(barTree, "done").props.fill, "on_surface/0.5")
             wait(24 * 3600) actions.onRefresh()
@@ -534,21 +534,28 @@ Checked at 13:20.""")
             local function long() return find(panelTree, "blocking").children[2].children[1].props.width end
             local function short() return find(barTree, "done").props.width end
             local before, small = long(), short()
-            equal(panelTicks, false) equal(intervals[#intervals], 3600000)
-            web.parts = { ok = 100, waiting = 107 }
-            onIpc("force-refresh")
-            equal(long(), before) equal(short(), small) equal(panelTicks, true) equal(intervals[#intervals], 16)
-            local last = before
-            for _ = 1, 3 do
-                wait(0.1) frame() widget.update()
-                assert(long() < last) last = long()
-                equal(panelTicks, true) equal(intervals[#intervals], 16)
+            local function check(passed)                                 -- the non-blocking builds stay as they are
+                web.parts = { ok = passed, waiting = 207 - passed } web.counts[3] = 244 + 207 - passed
+                onIpc("force-refresh")
             end
-            wait(0.2) frame() widget.update()
+            equal(panelTicks, false) equal(intervals[#intervals], 3600000)
+            check(100)                                                   -- back at once: something new has begun
             assert(math.abs(long() - 394 * 100 / 207) < 0.001) assert(math.abs(short() - 32 * 100 / 207) < 0.001)
             equal(panelTicks, false) equal(intervals[#intervals], 3600000)
-            web.parts = { ok = 204, waiting = 3 }
-            closePanel() onIpc("force-refresh") openPanel()              -- opens where it is, without a glide
+            local last, lastShort = long(), short()
+            check(204)                                                   -- and forward with a glide
+            equal(long(), last) equal(short(), lastShort) equal(panelTicks, true) equal(intervals[#intervals], 16)
+            for _ = 1, 3 do
+                wait(0.1) frame() widget.update()
+                assert(long() > last) last = long()
+                equal(panelTicks, true) equal(intervals[#intervals], 16)
+            end
+            check(150)                                                   -- back in the middle of one, too
+            assert(math.abs(long() - 394 * 150 / 207) < 0.001) equal(panelTicks, false)
+            check(204) wait(0.5) frame() widget.update()
+            assert(math.abs(long() - before) < 0.001) assert(math.abs(short() - small) < 0.001)
+            equal(panelTicks, false) equal(intervals[#intervals], 3600000)
+            closePanel() check(150) check(204) openPanel()   -- opens where it is, without a glide
             equal(long(), before) equal(panelTicks, false)
         """)
 
@@ -566,13 +573,64 @@ Checked at 13:20.""")
             equal(draw({ failed = 0, share = 0.5 }), "done 50, left -")
             equal(draw({ failed = 0, share = 0.99999 }), "done 94, left -")               -- one last build still shows
             equal(draw({ failed = 0, share = 1 }), "done 100, left -")
-            equal(draw({ failed = 1, total = 200, share = 0.995 }), "done 84, left -, failed 10")
-            equal(draw({ failed = 50, total = 100, share = 0.5 }), "done 44, left -, failed 50")
-            equal(draw({ failed = 200, total = 200, share = 0 }), "left -, failed 100")
-            equal(draw({ failed = 195, total = 200, share = 0.025 }), "left -, failed 97.5")
+            equal(draw({ failed = 1, scale = 200, share = 0.995 }), "done 84, left -, failed 10")
+            equal(draw({ failed = 50, scale = 100, share = 0.5 }), "done 44, left -, failed 50")
+            equal(draw({ failed = 200, scale = 200, share = 0 }), "left -, failed 100")
+            equal(draw({ failed = 700, scale = 500, share = 0 }), "left -, failed 100")   -- never wider than the bar
+            equal(draw({ failed = 195, scale = 200, share = 0.025 }), "left -, failed 97.5")
             local words = modules["./lib/words.luau"]
             equal(words.number(160531), "160,531") equal(words.number(999), "999") equal(words.number(1000000), "1,000,000")
             equal(words.short(999), "999") equal(words.short(6299), "6.2k") equal(words.short(160999), "160k")
+        """)
+
+    def test_the_last_builds(self) -> None:
+        # `left` non-blocking builds of 160,531 (or of `all`): how full their bar is, and whether that is nearly done.
+        self.service("""
+            web.gate.finished, web.gate.buildstatus, web.parts = 1, 0, { ok = 207 }
+            local function with(left, bound, all)
+                config.bar_builds, web.counts = bound or 5000, { (all or 160531) + 208 - left, 0, left }
+                onIpc("force-refresh")
+                local rest = status().others
+                equal(rest.left, left) equal(rest.total, all or 160531) equal(rest.done, rest.total - left) -- never cut to the bar
+                return string.format("%.4f of %d%s", rest.share, rest.scale, if status().close then ", close" else "")
+            end
+            equal(with(0), "1.0000 of 5000, close") equal(with(1), "0.9998 of 5000, close")
+            equal(with(500), "0.9000 of 5000, close") equal(with(501), "0.8998 of 5000")
+            equal(with(1000), "0.8000 of 5000") equal(with(4999), "0.0002 of 5000")
+            equal(with(5000), "0.0000 of 5000") equal(with(150000), "0.0000 of 5000")
+            equal(with(1000, 250000), "0.9938 of 160531, close")         -- all of them, as before 0.5.2
+            equal(with(250, 500), "0.5000 of 500")
+            equal(with(1000, 5000, 4000), "0.7500 of 4000")              -- fewer builds than the bar has room for
+            equal(with(0, 5000, 4000), "1.0000 of 4000, close")
+            web.gate = nil web.counts = { 157000, 0, 1000 }              -- blockers not known, so neither is the total
+            onIpc("force-refresh")
+            local rest = status().others
+            equal(rest.total, nil) equal(rest.left, 1000) equal(rest.share, 0.8)
+            config.bar_builds = 2000 onConfigChanged()
+            equal(status().others.share, 0.5)                            -- a new setting shows at once
+        """)
+        # The same rule for the blockers, those that failed included. The numbers stay whole.
+        self.service("""
+            config.bar_builds = 500
+            web.parts = { ok = 100, failed = 700, waiting = 100 } web.counts = { 150000, 10000, 739 }
+            onIpc("force-refresh")
+            local part = status().blocking
+            equal(`{part.done} {part.left} {part.failed} {part.total} {part.share} {part.scale}`, "100 100 700 900 0 500")
+        """)
+        # Blockers are asked about as often as before, however empty the bar is.
+        self.service("""
+            web.counts = { 154739, 2000, 4000 }
+            onIpc("force-refresh") equal(status().close, false) since()
+            wait(3600) update() equal(since(), "revision evals gate parts")
+        """)
+
+    def test_the_numbers_beside_the_bars(self) -> None:
+        self.hue("""
+            local function rest() return (reads(panelTree):match("Non%-blocking | (.+)$")) end
+            equal(rest(), "243 left")                                    -- the bar isn't that part of 160,531
+            assert(barTooltip:find("Non-blocking: 160,288 of 160,531 finished", 1, true))
+            config.bar_builds = 250000 onIpc("force-refresh")
+            equal(rest(), "160,288 of 160,531 | 243 left")
         """)
 
     def test_the_widget_settings(self) -> None:
@@ -669,11 +727,11 @@ Checked at 13:20.""")
 
     def test_blockers_go_on_after_one_has_failed(self) -> None:
         self.hue("""
-            assert(reads(panelTree):find("Blocking | 150 of 207 | 1 failed | Non-blocking | 101,848 of 160,531 | 58,683 left", 1, true))
+            assert(reads(panelTree):find("Blocking | 150 of 207 | 1 failed | Non-blocking | 58,683 left", 1, true))
             web.counts, web.parts = { 157800, 2900, 39 }, { ok = 190, failed = 3, waiting = 14 }
             since() wait(3600) update() equal(since(), "revision evals parts")
             assert(reads(panelTree):find("3 blockers failed", 1, true))
-            assert(reads(panelTree):find("Blocking | 190 of 207 | 3 failed | Non-blocking | 160,506 of 160,531 | 25 left", 1, true))
+            assert(reads(panelTree):find("Blocking | 190 of 207 | 3 failed | Non-blocking | 25 left", 1, true))
             web.parts = { ok = 204, failed = 3 }
             wait(3600) update() since()
             for _ = 1, 9 do wait(3600) update() assert(not since():find("parts")) end

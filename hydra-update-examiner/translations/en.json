@@ -121,6 +121,10 @@
     "unsupported_channel": "Unsupported channel: {channel}. Use nixos-unstable, nixos-unstable-small, nixos-stable, nixos-stable-small, nixos-YY.MM, nixos-YY.MM-small, or nixpkgs-unstable."
   },
   "settings": {
+    "bar_builds": {
+      "description": "A bar shows the last builds up to this number and stays empty while more are left. Set it above the total (about 160,000) to show all builds.",
+      "label": "Builds per bar"
+    },
     "channel": {
       "description": "Stable follows the current supported release.",
       "label": "Channel"
@@ -130,7 +134,7 @@
       "label": "Clean command"
     },
     "close_threshold": {
-      "description": "From this percentage of finished builds on, HUE asks about the blockers more often.",
+      "description": "Once this percentage of a bar's builds is finished, the widget uses its \"nearly done\" color and glyph. From the same share of all builds on, HUE asks about the blockers more often.",
       "label": "Nearly done at"
     },
     "colors": {

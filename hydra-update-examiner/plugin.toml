@@ -1,6 +1,6 @@
 id = "goober/hydra-update-examiner"
 name = "Hydra Update Examiner"
-version = "0.5.1"
+version = "0.5.2"
 plugin_api = 22
 author = "goober"
 license = "MIT"
@@ -55,6 +55,18 @@ min = 1
 max = 100
 step = 1
 
+# A number above all of Hydra's builds makes the bar stand for all of them. The
+# blockers are a few hundred, so the smallest one leaves their bar as it is.
+[[setting]]
+key = "bar_builds"
+type = "int"
+label_key = "settings.bar_builds.label"
+description_key = "settings.bar_builds.description"
+default = 5000
+min = 500
+max = 250000
+step = 100
+
 # Each command opens in a terminal that shows it and waits for Enter.
 [[setting]]
 key = "update_command"
@@ -89,7 +101,7 @@ default = true
 # every change to HUE's code that is pushed needs a new version and a new name.
 [[service]]
 id = "status"
-entry = "service-0.5.1.luau"
+entry = "service-0.5.2.luau"
 
 [[widget]]
 id = "hydra"

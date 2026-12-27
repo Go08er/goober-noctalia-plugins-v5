@@ -156,7 +156,17 @@ local function blocked(gate)
     return gate.finished and gate.status ~= "succeeded"
 end
 
--- Close to the end, or already failed: worth asking about more often.
+-- How far builds are: how many of the bar's `scale` are done. The bar stands for
+-- the last `bound` builds at most. Hydra takes over nearly all of the 160,000
+-- from the evaluation before, so a bar for all of them would hardly move.
+local function reached(left, total, bound)
+    local scale = math.max(math.min(total, bound), 1)
+    return math.max(scale - left, 0), scale
+end
+
+-- Close to the end, or already failed: worth asking about more often. This
+-- counts all builds and not only the bar's: the blockers can be done while
+-- thousands of others are left.
 local function hot(entry, threshold)
     local evaluation = entry.evaluation
     local finished = evaluation.succeeded + evaluation.failed
@@ -360,32 +370,35 @@ local function names(builds)
     return list
 end
 
--- The builds the update waits for, and the `share` of them that is done. The
--- names are of those that failed, or of the last tenth. Without `total` Hydra
--- has not said how many there are, and without `left` not how far they are.
-local function blocking(entry)
+-- The builds the update waits for, and the `share` of the bar that is done,
+-- which stands for `scale` of them. The names are of those that failed, or of
+-- the last tenth. Without `total` Hydra has not said how many there are, and
+-- without `left` not how far they are.
+local function blocking(entry, bound)
     local gate = entry.gate or {}
     local parts = gate.parts
     if M.published(entry) or gate.status == "succeeded" then
         local total = if parts ~= nil then parts.total else nil
-        return { total = total, done = total, left = 0, failed = 0, share = 1, names = {} }
+        return { total = total, scale = total, done = total, left = 0, failed = 0, share = 1, names = {} }
     elseif parts == nil or parts.total == 0 then
         return { failed = 0, names = {} }
     end
     local left, failed = #parts.waiting, #parts.failed
+    local done, scale = reached(left + failed, parts.total, bound)
     return {
         total = parts.total,
+        scale = scale,
         done = parts.total - left - failed,
         left = left,
         failed = failed,
-        share = (parts.total - left - failed) / parts.total,
+        share = done / scale,
         names = names(if failed > 0 then parts.failed elseif left * 10 <= parts.total then parts.waiting else {}),
     }
 end
 
 -- All other builds, finished or not: whether one failed holds nothing up. The
 -- gate job itself belongs to neither side.
-local function others(entry, blockers)
+local function others(entry, blockers, bound)
     local evaluation, gate = entry.evaluation, entry.gate or {}
     local all = evaluation.succeeded + evaluation.failed + evaluation.queued
     local total = all - (blockers.total or 0) - (if gate.id == 0 then 0 else 1)
@@ -393,11 +406,13 @@ local function others(entry, blockers)
     local left = math.clamp(evaluation.queued - waiting, 0, total)
     -- Without the number of blockers these can't be told apart from them.
     local known = blockers.total ~= nil
+    local done, scale = reached(left, total, bound)
     return {
         total = if known then total else nil,
+        scale = scale,
         done = if known then total - left else nil,
         left = left,
-        share = if left == 0 then 1 else (total - left) / total,
+        share = done / scale,
         failed = 0,
         names = {},
     }
@@ -446,15 +461,19 @@ local function situation(entry, blockers, rest)
     return if blockers.left * 10 >= blockers.total * 9 then "begun" else "building"
 end
 
--- What an entry means to someone with `version` installed.
-function M.read(entry, threshold, version)
-    local blockers = blocking(entry)
-    local rest = others(entry, blockers)
+-- What an entry means to someone with `version` installed. `close` measures as
+-- the bars do: at least `threshold` percent of the last `bound` builds are done.
+function M.read(entry, threshold, version, bound)
+    local blockers = blocking(entry, bound)
+    local rest = others(entry, blockers, bound)
     local ready = M.updateReady(entry, version)
+    local evaluation = entry.evaluation
+    local done, scale =
+        reached(evaluation.queued, evaluation.succeeded + evaluation.failed + evaluation.queued, bound)
     return {
         situation = if ready then "ready" else situation(entry, blockers, rest),
         ready = ready,
-        close = hot(entry, threshold) and not M.published(entry),
+        close = done * 100 >= scale * threshold and not M.published(entry),
         blocking = blockers,
         others = rest,
         channel = entry.channel,

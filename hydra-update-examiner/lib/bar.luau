@@ -8,17 +8,18 @@ local GLIDE_SECONDS = 0.4
 
 local M = {}
 
--- A length that glides to its new value and otherwise stands still. Returns
--- where it is now, and whether it is still on its way.
+-- A length that glides forward to its new value and otherwise stands still.
+-- It goes back at once: something new has begun then, and nothing drains away.
+-- Returns where it is now, and whether it is still on its way.
 function M.glide()
-    local from, to, since = nil, nil, 0
+    local from, to, since = nil, nil, nil
     return function(length)
-        local left = 1 - math.min((os.clock() - since) / GLIDE_SECONDS, 1)
-        if to == nil then
-            to, left = length, 0
+        if to == nil or length < to then
+            from, to, since = length, length, -GLIDE_SECONDS
         end
-        local now = to - (to - (from or to)) * left ^ 3
-        if length ~= to then
+        local left = 1 - math.min((os.clock() - since) / GLIDE_SECONDS, 1)
+        local now = to - (to - from) * left ^ 3
+        if length > to then
             from, to, since, left = now, length, os.clock(), 1
         end
         return now, left > 0
@@ -29,7 +30,7 @@ end
 -- failed is drawn as a ring.
 function M.draw(part, size, look, glide)
     local width, height = size.width, size.height
-    local failed = if part.failed > 0 then math.max(height, width * part.failed / part.total) else 0
+    local failed = if part.failed > 0 then math.clamp(width * part.failed / part.scale, height, width) else 0
     local free = width - failed - (if part.share ~= nil and part.share < 1 then size.gap else 0)
     local done = 0
     if part.share ~= nil and free >= height then

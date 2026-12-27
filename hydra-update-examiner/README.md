@@ -33,6 +33,12 @@ Left or right click opens the panel. Middle click opens the widget's settings.
   One line below it says more.
 - Two bars. **Blocking** counts the builds that must all pass before the
   channel can move. **Non-blocking** counts everything else Hydra builds.
+  Because Hydra reuses nearly all of its roughly 160,000 builds from the round
+  before, a bar shows only the last 5,000 by default (**Blocking**, with about
+  200, still shows them all). Beside **Non-blocking** you see only how many are
+  left; hover the widget in the bar for the full numbers. You can change 5,000
+  in **Builds per bar**, or set it above the total to show all builds and both
+  numbers.
 - Three buttons: **Update**, **Clean** and **Optimize**. Each one always works.
   Update is filled in when an update is ready.
 - Three small buttons: check again, open Hydra in the browser, and settings.
@@ -95,7 +101,8 @@ The plugin settings apply to every HUE widget:
 | Channel | NixOS unstable | The channel to follow. See [Supported channels](#supported-channels). |
 | Exact channel | empty | A channel name such as `nixos-26.05`, used when Channel is "Exact channel". |
 | Refresh minutes | 60 | How often HUE asks Hydra, from 1 to 1440. |
-| Nearly done at | 90 | From this percentage of finished builds on, HUE asks about the blockers more often. |
+| Nearly done at | 90 | Once this percentage of a bar's builds is finished, the widget uses its "nearly done" color and glyph. From the same share of all builds on, HUE asks about the blockers more often. |
+| Builds per bar | 5000 | How many of the last builds a bar shows, from 500 to 250,000. It stays empty while more are left. Set it above the total (about 160,000) to show all builds. |
 | Update, Clean, Optimize command | see above | What the three buttons run. |
 | Run commands in my shell | on | Runs the three commands in your shell, so aliases work. Off: `sh` runs them as written. |
 
@@ -197,7 +204,7 @@ Tests, which never contact Hydra: `python3 tests/test_hydra.py`.
 ## Development note
 
 The v5 port was prepared with OpenAI Codex. Nearly all changes since then,
-versions 0.5.0 and 0.5.1 included, were made with Claude. It is available as a
+versions 0.5.0 to 0.5.2 included, were made with Claude. It is available as a
 standalone custom Git source and has not been submitted to an upstream Noctalia
 catalog.
 

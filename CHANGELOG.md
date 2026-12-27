@@ -2,6 +2,30 @@
 
 All notable staging changes will be recorded here.
 
+## 2026-12-27 — HUE 0.5.2
+
+### Hydra Update Examiner 0.5.2
+
+- Because Hydra reuses nearly all of its roughly 160,000 builds from the round
+  before, the **Non-blocking** bar used to start almost full and hardly move.
+  Now a bar shows the last 5,000 builds: empty with 5,000 or more left, 80 %
+  full with 1,000 left, full with none left. **Blocking** has only about 200
+  builds, so its bar stays as it was.
+- A new plugin setting, **Builds per bar**, controls that number (from 500 to
+  250,000, default 5,000). Set it above the total (about 160,000 today) to get
+  the old view of all builds.
+- In the panel, **Non-blocking** now shows only how many builds are left (for
+  example *1,000 left*), because *156,800 of 157,800* wouldn't fit a bar that
+  is 80 % full. The full numbers are still in the bar widget's tooltip. With
+  **Builds per bar** above the total, both numbers show as before.
+- **Nearly done at** (default 90) now measures the same way as the bar: at 90,
+  the widget takes its "nearly done" color and glyph once 500 or fewer of the
+  last 5,000 builds are left, instead of almost from the start. How often HUE
+  asks Hydra about the blockers hasn't changed: still more often once this
+  percentage of all builds is finished.
+- When Hydra begins a new round of builds, the bars now jump back at once. As
+  builds finish, they still glide forward as before.
+
 ## 2026-12-22 — HUE 0.5.1
 
 ### Hydra Update Examiner 0.5.1
